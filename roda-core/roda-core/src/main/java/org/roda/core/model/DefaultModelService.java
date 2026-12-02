@@ -1468,6 +1468,9 @@ public class DefaultModelService implements ModelService {
       notifyFileCreated(file).failOnError();
     }
 
+    // activate when type values is corrected
+    // updateOriginalMETS(file, null, ModelService.JobName.CREATE_FILESYSTEM_OBJECT);
+    
     return file;
   }
 

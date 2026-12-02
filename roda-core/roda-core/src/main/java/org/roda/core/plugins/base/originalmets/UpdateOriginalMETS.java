@@ -98,7 +98,7 @@ public class UpdateOriginalMETS {
     }
 
     public static String getRelatedpackage() {
-        return RELATEDPACKAGE;
+        return RELATEDPACKAGES;
     }
 
     public static String getAncestors() {
@@ -116,6 +116,10 @@ public class UpdateOriginalMETS {
 	public static String getStructmapLabelCsip() {
 		return STRUCTMAP_LABEL_CSIP;
 	}
+	
+	public static String getRepresentations() {
+		return REPRESENTATIONS;
+	}
 
     private static final Logger LOG = LoggerFactory.getLogger(
         UpdateOriginalMETS.class
@@ -124,7 +128,7 @@ public class UpdateOriginalMETS {
     private static final String PREMIS_FILE_TYPE = ".xml";
     private static final String REPRESENTATION_FILE_PREFIX = "urn:roda:premis:representation:";
 
-    private static final String RELATEDPACKAGE = "RelatedPackage";
+    private static final String RELATEDPACKAGES = "RELATEDPACKAGES";
     private static final String ANCESTORS = "Parent";
     private static final String DESCENDENTS = "Children";
     
@@ -525,22 +529,30 @@ public class UpdateOriginalMETS {
             }
         }
     }
-    
-    private static DivType getStructMapRelatedPackageDiv(MetsWrapper metsWrapper) {
-    	DivType packageDivType = getStructMapPackageDiv(getStructMap(metsWrapper));
-   	
-        List<DivType> divTypeList = findDivType(metsWrapper, RELATEDPACKAGE);
-        DivType relatedPackageDivType = null;
-        if (divTypeList.isEmpty()) {
+  
+    public static DivType getStructMapRelatedPackageDiv(MetsWrapper metsWrapper) {
+    	StructMapType structMapType = null;
+    	
+    	for (StructMapType smt : metsWrapper.getMets().getStructMap()) {
+    		if (smt.getLABEL().equals(RELATEDPACKAGES)) {	
+    			structMapType = smt;
+    		}
+    	}
+    	
+    	DivType relatedPackageDivType = null;
+        if (structMapType == null) {
+        	structMapType = new StructMapType();
+        	structMapType.setID("uuid-" + UUID.randomUUID().toString());
+        	structMapType.setLABEL(RELATEDPACKAGES);
         	relatedPackageDivType = new DivType();
-        	relatedPackageDivType.setID("uuid-" + UUID.randomUUID().toString());
-        	relatedPackageDivType.setLABEL(RELATEDPACKAGE);
-        	packageDivType.getDiv().add(relatedPackageDivType);
-        	
+            relatedPackageDivType.setID("uuid-" + UUID.randomUUID().toString());
+            structMapType.setDiv(relatedPackageDivType);
+            metsWrapper.getMets().getStructMap().add(structMapType);
+            
         } else {
-        	relatedPackageDivType = divTypeList.getFirst();
+        	relatedPackageDivType = structMapType.getDiv();
         }
-
+        
         return relatedPackageDivType;
     }
     
@@ -549,8 +561,6 @@ public class UpdateOriginalMETS {
         if (structMapType.getDiv() == null) {
         	packageDivType = new DivType();
             packageDivType.setID("uuid-" + UUID.randomUUID().toString());
-            packageDivType.setTYPE("Package");
-            packageDivType.setLABEL("Package");
             structMapType.setDiv(packageDivType);
             
         } else {
@@ -559,8 +569,8 @@ public class UpdateOriginalMETS {
         
         return packageDivType;
     }
-    
-    private static StructMapType getStructMap(MetsWrapper metsWrapper) {
+
+    private static StructMapType getStructMapPackage(MetsWrapper metsWrapper) {
     	StructMapType structMapType = null;
         if (!metsWrapper.getMets().getStructMap().isEmpty()) {
         	for (StructMapType smt : metsWrapper.getMets().getStructMap()) {
@@ -777,10 +787,12 @@ public class UpdateOriginalMETS {
         MdSecType mdSecType = new MdSecType();
         mdSecType.setID("uuid-" + UUID.randomUUID().toString());
         mdSecType.setGROUPID("PREMIS");
+        mdSecType.setSTATUS("CURRENT");
         MdSecType.MdRef ref = new MdSecType.MdRef();
         ref.setID("uuid-" + UUID.randomUUID().toString());
         ref.setHref(relativeFilePath);
         ref.setType("simple");
+        ref.setMDTYPEVERSION("3.0");
 
         ref.setCHECKSUM(
             DigestUtils.md5Hex(
@@ -820,29 +832,45 @@ public class UpdateOriginalMETS {
         }
     }
     
-    public static FileGrp createFileGrpRepresentation() {
+    public static FileGrp createFileGrpRepresentation(String representationId) {
     	FileGrp fileGrp = new FileGrp();
         fileGrp.setID("uuid-" + UUID.randomUUID().toString());
-        fileGrp.setUSE("Data");
+        fileGrp.setUSE(REPRESENTATIONS + "/" + representationId + "/data");
+        return fileGrp;
+    }
+    
+    public static FileGrp createFileGrpResource(String name) {
+    	FileGrp fileGrp = new FileGrp();
+        fileGrp.setID("uuid-" + UUID.randomUUID().toString());
+        fileGrp.setUSE(name);
         return fileGrp;
     }
     
     public static void createStructMapRepresentationDiv(StructMapType structMapType, String representationId, FileGrp fileGrp) {
     	DivType presentationDivType = new DivType();
     	presentationDivType.setID("uuid-" + UUID.randomUUID().toString());
-    	presentationDivType.setTYPE(REPRESENTATION);
     	presentationDivType.setLABEL(representationId);
     	structMapType.setDiv(presentationDivType);
     	
     	DivType dataDivType = new DivType();
     	dataDivType.setID("uuid-" + UUID.randomUUID().toString());
-    	dataDivType.setTYPE("Data");
     	dataDivType.setLABEL("Data");
     	presentationDivType.getDiv().add(dataDivType);
     	
     	Fptr fptr = new Fptr();
 		fptr.setFILEID(fileGrp);
 		dataDivType.getFptr().add(fptr);
+    }
+    
+    public static void createStructMapResourceDiv(StructMapType structMapType, String name, FileGrp fileGrp) {
+    	DivType divType = new DivType();
+    	divType.setID("uuid-" + UUID.randomUUID().toString());
+    	divType.setLABEL(name);
+    	structMapType.getDiv().getDiv().add(divType);
+    	
+    	Fptr fptr = new Fptr();
+		fptr.setFILEID(fileGrp);
+		divType.getFptr().add(fptr);
     }
     
     public static void addRepresentationToMETS(
@@ -871,7 +899,7 @@ public class UpdateOriginalMETS {
             metsPath
         );
         
-        DivType packageDivType = getStructMapPackageDiv(getStructMap(metsWrapper));
+        DivType packageDivType = getStructMapPackageDiv(getStructMapPackage(metsWrapper));
         DivType representationDivType = new DivType();
         representationDivType.setID("uuid-" + UUID.randomUUID().toString());
         representationDivType.setTYPE(REPRESENTATION);
@@ -961,7 +989,7 @@ public class UpdateOriginalMETS {
             metsPath
         );
         
-        DivType packageDivType = getStructMapPackageDiv(getStructMap(metsWrapper));
+        DivType packageDivType = getStructMapPackageDiv(getStructMapPackage(metsWrapper));
         for (DivType dt : packageDivType.getDiv()) {
         	if (dt.getLABEL().equals(REPRESENTATIONS + "/" + representationId)) {
         		packageDivType.getDiv().remove(dt);
@@ -1123,7 +1151,7 @@ public class UpdateOriginalMETS {
 	        	
         		DivType dt = findDivByPath(dataDiv, file.getPath());
         		if (dt != null) {
-        			dt.getDiv().add(createDivType("Folder", file.getId()));
+        			dt.getDiv().add(createDivType(null, file.getId()));
         			
     	        	metsWrapper.getMets().getMetsHdr()
                 		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
@@ -1172,15 +1200,55 @@ public class UpdateOriginalMETS {
 	                metsPath
 	            );
 	        	
-	        	DirectResourceAccess directAccess = modelService.getDirectAccess(file);
-	        	String fileProps = SiegfriedPluginUtils.runSiegfriedOnPath(directAccess.getPath());	
-	        	final JsonNode jsonObject = JsonUtils.parseJson(fileProps);
-	            final JsonNode files = jsonObject.get("files");
-	            String fileFullname = jsonObject.get("files").get(0).get("filename").toString().replaceAll("\"", "");
-	            String filesize = jsonObject.get("files").get(0).get("filesize").toString().replaceAll("\"", "");
-	            String modified = jsonObject.get("files").get(0).get("modified").toString().replaceAll("\"", "");
-	            String mime = jsonObject.get("files").get(0).get("matches").get(0).get("mime").toString().replaceAll("\"", "");
+	        	String fileFullname = "";
+	            String mime = "";
 	            
+	            FileType fileType = new FileType();
+	            fileType.setID("uuid-" + UUID.randomUUID().toString());
+	            
+	            // Not the best solution but necessary
+	            // First try with Siegfried, if none result then collect the file properties internally from Java
+	        	try {
+	        		LOG.info("Couldn't connect to Siegfied or Siegfried couldn't find file. Then file properties collects internally from Java.");
+	        		
+	        		DirectResourceAccess directAccess = modelService.getDirectAccess(file);
+		        	String fileProps = SiegfriedPluginUtils.runSiegfriedOnPath(directAccess.getPath());	
+		        	final JsonNode jsonObject = JsonUtils.parseJson(fileProps);
+		            final JsonNode files = jsonObject.get("files");
+		            
+		            fileFullname = jsonObject.get("files").get(0).get("filename").toString().replaceAll("\"", "");
+		            fileType.setSIZE(Long.valueOf(
+		            		jsonObject.get("files").get(0).get("filesize").toString().replaceAll("\"", "")
+		            ));
+		            fileType.setCREATED(OriginalMETSUtils.dateAndTimeFromUTC(
+		            		jsonObject.get("files").get(0).get("modified").toString().replaceAll("\"", "")
+		            ));
+		            
+		            mime = jsonObject.get("files").get(0).get("matches").get(0).get("mime").toString().replaceAll("\"", "");
+		            
+	        	} catch (PluginException e) {
+	        		
+	        		Path file2Path = Path.of( file.getPath().stream().map(p -> p).collect(Collectors.joining(java.io.File.separator)) );
+	        		
+	        		java.io.File file2 = modelService
+	                        .getStorage()
+	                        .getDirectAccess(aipPath)
+	                        .getPath()
+	                        .resolve(Path.of(IPConstants.REPRESENTATIONS_FOLDER))
+	                        .resolve(Path.of(file.getRepresentationId()))
+	                        .resolve("data")
+	                        .resolve(file2Path)
+	                        .resolve(file.getId())
+	                        .toFile();
+	        		
+	        		if (file2.exists()) {
+	        			fileFullname = file2.getAbsolutePath();
+	        			
+	        			fileType.setSIZE(FileUtils.sizeOf(file2));
+	        			fileType.setCREATED(OriginalMETSUtils.dateAndTimeFromLong(file2.lastModified()));
+	        		}
+	        	}
+	        	
 	        	FileType.FLocat flocat = new FileType.FLocat();
 	            flocat.setID("uuid-" + UUID.randomUUID().toString());
 	            flocat.setType("simple");
@@ -1192,16 +1260,12 @@ public class UpdateOriginalMETS {
 	                md5Checksum = DigestUtils.md5Hex(is).toUpperCase();
 	            }
 	            
-	            FileType fileType = new FileType();
-	            fileType.setID("uuid-" + UUID.randomUUID().toString());
 	            fileType.setMIMETYPE(mime);
-	            fileType.setCREATED(OriginalMETSUtils.dateAndTimeFromUTC(modified));
-	            fileType.setSIZE(Long.valueOf(filesize));
 	            fileType.setCHECKSUM(md5Checksum);
 	            fileType.setCHECKSUMTYPE("MD5");
 	            fileType.getFLocat().add(flocat);
 	        	
-	            FileGrp dataFileGrp = getFileGrp(metsWrapper, "Data");
+	            FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
 	            dataFileGrp.getFile().add(fileType);
 
 	            DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, file.getRepresentationId());
@@ -1226,7 +1290,6 @@ public class UpdateOriginalMETS {
         		| JAXBException
         		| GenericException
                 | NotFoundException
-                | PluginException
         		| RequestNotValidException
         		| SAXException e) {
     	
@@ -1235,15 +1298,17 @@ public class UpdateOriginalMETS {
     }
     
     private static DivType getStructMapRepresentationDataDiv(MetsWrapper metsWrapper, String representationId) {
-    	StructMapType structMap = getStructMap(metsWrapper);
+    	StructMapType structMap = getStructMapPackage(metsWrapper);
     	DivType representationDataDiv = null;
-    	if (structMap.getDiv() == null) {
-    		FileGrp fileGrp = createFileGrpRepresentation();
+    	
+    	if (structMap.getDiv() == null
+    			|| (structMap.getDiv() != null && !structMap.getDiv().getLABEL().equals(representationId))) {
+    		
+    		FileGrp fileGrp = createFileGrpRepresentation(representationId);
     		if (metsWrapper.getMets().getFileSec() == null) {
     			metsWrapper.getMets().setFileSec(new FileSec());
     		}
     		metsWrapper.getMets().getFileSec().getFileGrp().add(fileGrp);
-    		createStructMapRepresentationDiv(structMap, representationId, fileGrp);
     	}
     	
     	if (structMap.getDiv().getLABEL().equals(representationId)) {
@@ -1378,7 +1443,7 @@ public class UpdateOriginalMETS {
 		        	if (divTypeToRemove != null) {
 		        		
 		        		// When removing folders with subfolders we have to cleanup filesec.
-		        		FileGrp dataFileGrp = getFileGrp(metsWrapper, "Data");
+		        		FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
 			        	List<FileType> filesToRemove = new ArrayList<>();
 			        	
 			        	List<DivType> subDivType = new ArrayList<DivType>();
@@ -1446,7 +1511,7 @@ public class UpdateOriginalMETS {
 	                metsPath
 	            );
 	        	
-	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, "Data");
+	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
 	        	List<FileType> filesToRemove = new ArrayList<>();
 	        	for (FileType fileType : dataFileGrp.getFile()) {
 	    			for (FileType.FLocat flocat : fileType.getFLocat()) {
@@ -1580,7 +1645,8 @@ public class UpdateOriginalMETS {
 		        			renameFlocatByHref(
 		        					metsWrapper, 
 		        					oldFilePath, 
-		        					newFilePath);
+		        					newFilePath,
+		        					representation.get().getId());
 		        		}
 		        		
 		        		metsWrapper.getMets().getMetsHdr()
@@ -1635,7 +1701,7 @@ public class UpdateOriginalMETS {
 	        	String oldFilePath = HREF_DATA_PREFIX + constructFilepath(fileToMove);
 	        	String newFilePath = HREF_DATA_PREFIX + constructFilepath(newFile);
 	        	
-	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, "Data");
+	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + fileToMove.getRepresentationId() + "/data");
 	        	FileType fileTypeToMove = null;
 	        	for (FileType fileType : dataFileGrp.getFile()) {
 	    			for (FileType.FLocat flocat : fileType.getFLocat()) {
@@ -1658,7 +1724,8 @@ public class UpdateOriginalMETS {
 	        			renameFlocatByHref(
 	        					metsWrapper, 
 	        					oldFilePath, 
-	        					newFilePath);
+	        					newFilePath,
+	        					representation.get().getId());
 		        		
 		        		metsWrapper.getMets().getMetsHdr()
 	                		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
@@ -1683,9 +1750,9 @@ public class UpdateOriginalMETS {
 		}
     }
     
-    private static void renameFlocatByHref(MetsWrapper metsWrapper, String oldHref, String newHref) {
+    private static void renameFlocatByHref(MetsWrapper metsWrapper, String oldHref, String newHref, String representationId) {
     	FileType file = null;
-    	FileGrp dataFileGrp = getFileGrp(metsWrapper, "Data");
+    	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + representationId + "/data");
     	
     	String oldPath = oldHref.substring(0, oldHref.lastIndexOf("/"));
     	for (FileType f : dataFileGrp.getFile()) {
@@ -1754,7 +1821,8 @@ public class UpdateOriginalMETS {
         			renameFlocatByHref(
         					metsWrapper, 
         					oldFilePath, 
-        					newFilePath);
+        					newFilePath,
+        					representation.get().getId());
 	        		
 	        		metsWrapper.getMets().getMetsHdr()
                 		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());

@@ -51,6 +51,8 @@ import org.roda_project.commons_ip2.mets_v1_12.beans.AmdSecType;
 import org.roda_project.commons_ip2.mets_v1_12.beans.DivType;
 import org.roda_project.commons_ip2.mets_v1_12.beans.MdSecType;
 import org.roda_project.commons_ip2.mets_v1_12.beans.MetsType;
+import org.roda_project.commons_ip2.mets_v1_12.beans.MetsType.FileSec;
+import org.roda_project.commons_ip2.mets_v1_12.beans.MetsType.FileSec.FileGrp;
 import org.roda_project.commons_ip2.mets_v1_12.beans.MetsType.MetsHdr.Agent;
 import org.roda_project.commons_ip2.mets_v1_12.beans.MetsType.MetsHdr.Agent.Note;
 import org.roda_project.commons_ip2.mets_v1_12.beans.ObjectFactory;
@@ -104,7 +106,8 @@ public class CreateLogicalMETS {
 			mets.setOBJID(aip.getId());
 			mets.setPROFILE(PROFILE);
 			mets.setTYPE("MIXED");
-			mets.setOTHERTYPE("OTHERTYPE");
+			mets.setOTHERTYPE("MIXED");
+			mets.setCONTENTINFORMATIONTYPE("MIXED");
 
 			MetsType.MetsHdr metsHeader = new MetsType.MetsHdr();
 			metsHeader.setRECORDSTATUS("NEW");
@@ -130,11 +133,17 @@ public class CreateLogicalMETS {
 			amdSec.setID("uuid-" + UUID.randomUUID().toString());
 			mets.getAmdSec().add(amdSec);
 			
+			FileSec fileSec = new FileSec();
+			mets.setFileSec(fileSec);
+			FileGrp metadataFileGrp = UpdateOriginalMETS.createFileGrpResource(aip.getId() + "/metadata");
+			fileSec.getFileGrp().add(metadataFileGrp);
+			
 			StructMapType structMapType = new StructMapType();
 			structMapType.setID("uuid-" + UUID.randomUUID().toString());
 	    	structMapType.setTYPE(UpdateOriginalMETS.getStructmapTypePhysical());
 	    	structMapType.setLABEL(UpdateOriginalMETS.getStructmapLabelCsip());
 	    	structMapType.setDiv(UpdateOriginalMETS.getStructMapPackageDiv(structMapType));
+	    	UpdateOriginalMETS.createStructMapResourceDiv(structMapType, "Metadata", metadataFileGrp);
 			mets.getStructMap().add(structMapType);
 	    	
 			modelService.getStorage().createBinary(metsPath, new StringContentPayload(XMLUtils.getXMLFromObject(mets)), false);
