@@ -91,15 +91,22 @@ public class CreateRepresentationMETS {
 
 			FileSec fileSec = new FileSec();
 			mets.setFileSec(fileSec);
-			FileGrp fileGrp = UpdateOriginalMETS.createFileGrpRepresentation();
+			FileGrp fileGrp = UpdateOriginalMETS.createFileGrpRepresentation(representation.getId());
 			fileSec.getFileGrp().add(fileGrp);
+			FileGrp metadataFileGrp = UpdateOriginalMETS.createFileGrpResource(UpdateOriginalMETS.getRepresentations() + "/" + representation.getId() + "/metadata");
+			fileSec.getFileGrp().add(metadataFileGrp);
 			
 			StructMapType structMapType = new StructMapType();
 			structMapType.setID("uuid-" + UUID.randomUUID().toString());
 	    	structMapType.setTYPE(UpdateOriginalMETS.getStructmapTypePhysical());
 	    	structMapType.setLABEL(UpdateOriginalMETS.getStructmapLabelCsip()); 
 			UpdateOriginalMETS.createStructMapRepresentationDiv(structMapType, representation.getId(), fileGrp);
+			
+			UpdateOriginalMETS.createStructMapResourceDiv(structMapType, "Metadata", metadataFileGrp);
+		
 			mets.getStructMap().add(structMapType);
+			
+			
 
 			modelService.getStorage().createBinary(path, new StringContentPayload(XMLUtils.getXMLFromObject(mets)), false);
 			
