@@ -1209,8 +1209,6 @@ public class UpdateOriginalMETS {
 	            // Not the best solution but necessary
 	            // First try with Siegfried, if none result then collect the file properties internally from Java
 	        	try {
-	        		LOG.info("Couldn't connect to Siegfied or Siegfried couldn't find file. Then file properties collects internally from Java.");
-	        		
 	        		DirectResourceAccess directAccess = modelService.getDirectAccess(file);
 		        	String fileProps = SiegfriedPluginUtils.runSiegfriedOnPath(directAccess.getPath());	
 		        	final JsonNode jsonObject = JsonUtils.parseJson(fileProps);
@@ -1227,6 +1225,7 @@ public class UpdateOriginalMETS {
 		            mime = jsonObject.get("files").get(0).get("matches").get(0).get("mime").toString().replaceAll("\"", "");
 		            
 	        	} catch (PluginException e) {
+	        		LOG.info("Couldn't connect to Siegfied or Siegfried couldn't find file. Then file properties collects internally from Java.");
 	        		
 	        		Path file2Path = Path.of( file.getPath().stream().map(p -> p).collect(Collectors.joining(java.io.File.separator)) );
 	        		
