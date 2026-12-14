@@ -144,6 +144,23 @@ public class UpdateOriginalMETS {
     
     private static final Striped<Lock> FILE_LOCKS = Striped.lock(64);
 
+    private static String validatePathComponent(String value, String fieldName) throws RequestNotValidException {
+        if (value == null || value.trim().isEmpty()) {
+            throw new RequestNotValidException("Invalid " + fieldName + ": value is blank");
+        }
+
+        if (value.contains("/") || value.contains("\\") || value.contains("..")) {
+            throw new RequestNotValidException("Invalid " + fieldName + ": path separators or traversal are not allowed");
+        }
+
+        Path p = Path.of(value).normalize();
+        if (p.isAbsolute() || p.getNameCount() != 1 || "..".equals(p.toString())) {
+            throw new RequestNotValidException("Invalid " + fieldName + ": must be a single relative path component");
+        }
+
+        return p.toString();
+    }
+
     public static void addPremisToMETS(
         PreservationMetadata pm,
         ModelService modelService) {
@@ -219,9 +236,10 @@ public class UpdateOriginalMETS {
 
                 // REPRESENTATION METS
             } else {
+                String safeRepresentationId = validatePathComponent(pm.getRepresentationId(), "representationId");
                 Path representationPath = Path.of(
                     IPConstants.REPRESENTATIONS_FOLDER
-                ).resolve(Path.of(pm.getRepresentationId()));
+                ).resolve(Path.of(safeRepresentationId));
 
                 Path metsPath = OriginalMETSUtils.metsPath(
                     modelService,
@@ -230,7 +248,7 @@ public class UpdateOriginalMETS {
                 );
 
                 AIP aipTemp = modelService.retrieveAIP(pm.getAipId());
-                Optional<Representation> rep = aipTemp.getRepresentations().stream().filter(r -> r.getId().equals(pm.getRepresentationId())).findFirst();
+                Optional<Representation> rep = aipTemp.getRepresentations().stream().filter(r -> r.getId().equals(safeRepresentationId)).findFirst();
                 if (rep.isPresent() && ! new File(metsPath.toString()).exists()) {
                     CreateRepresentationMETS.create(rep.get(), modelService);
                 }
@@ -267,7 +285,7 @@ public class UpdateOriginalMETS {
                     .getDirectAccess(aipPath)
                     .getPath()
                     .resolve(Path.of(IPConstants.REPRESENTATIONS_FOLDER))
-                    .resolve(Path.of(pm.getRepresentationId()))
+                    .resolve(Path.of(safeRepresentationId))
                     .resolve(Path.of(IPConstants.PRESERVATION_FOLDER))
                     .resolve(subFolders)
                     .resolve(fileName)
