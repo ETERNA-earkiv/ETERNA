@@ -1937,6 +1937,8 @@ public class UpdateOriginalMETS {
 			RequestNotValidException,
 			SAXException {
 
+        validateRepresentationIdPathComponent(representationId);
+
         if (!isMETSExists(modelService, aip)) {
         	return;
         }
@@ -1991,6 +1993,22 @@ public class UpdateOriginalMETS {
 		});
     }
     
+    private static void validateRepresentationIdPathComponent(String representationId)
+      throws RequestNotValidException {
+      if (representationId == null || representationId.isBlank()) {
+        throw new RequestNotValidException("Invalid representation identifier");
+      }
+
+      if (representationId.contains("/") || representationId.contains("\\") || representationId.contains("..")) {
+        throw new RequestNotValidException("Invalid representation identifier");
+      }
+
+      Path candidate = Path.of(representationId).normalize();
+      if (candidate.isAbsolute() || candidate.getNameCount() != 1) {
+        throw new RequestNotValidException("Invalid representation identifier");
+      }
+    }
+
     private static boolean isMETSExists(ModelService modelService, AIP aip)
     	throws
     		AuthorizationDeniedException,
@@ -2024,9 +2042,32 @@ public class UpdateOriginalMETS {
 			lock.unlock();
 		}
 	}
+
+	private static boolean isValidPathSegment(String value) {
+		if (value == null || value.isBlank()) {
+			return false;
+		}
+		if (value.contains("/") || value.contains("\\") || value.contains("..")) {
+			return false;
+		}
+		Path normalized = Path.of(value).normalize();
+		return !normalized.isAbsolute() && normalized.getNameCount() == 1 && normalized.toString().equals(value);
+	}
 	
 	public static void addDescriptiveMetadataToMETS(DescriptiveMetadata descriptiveMetadata, ModelService modelService) {
 		try { 
+			if (!isValidPathSegment(descriptiveMetadata.getId())) {
+				LOG.warn("Invalid descriptive metadata id '{}', skipping METS update for AIP {}", descriptiveMetadata.getId(),
+					descriptiveMetadata.getAipId());
+				return;
+			}
+			if (descriptiveMetadata.getRepresentationId() != null
+				&& !isValidPathSegment(descriptiveMetadata.getRepresentationId())) {
+				LOG.warn("Invalid representation id '{}', skipping METS update for AIP {}",
+					descriptiveMetadata.getRepresentationId(), descriptiveMetadata.getAipId());
+				return;
+			}
+
 			StoragePath aipPath = ModelUtils.getAIPStoragePath(descriptiveMetadata.getAipId());
 			Path metsPath;
 			java.io.File file = null;
