@@ -59,7 +59,9 @@
         <gwt.version>2.12.2</gwt.version>
         <cas.client.version>4.0.4</cas.client.version>
         <swagger.version>2.2.34</swagger.version>
-        <jackson.version>2.19.1</jackson.version>
+        <jackson.version>2.21.10</jackson.version>
+        <!-- Since 2.20 jackson-annotations has no patch version -->
+        <jackson-annotations.version>2.21</jackson-annotations.version>
         <spring.version>6.2.18</spring.version>
         <solr.version>9.10.1</solr.version>
         <pekko.version>1.1.4</pekko.version>
@@ -498,7 +500,7 @@
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-annotations</artifactId>
-                <version>${jackson.version}</version>
+                <version>${jackson-annotations.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
@@ -746,7 +748,7 @@
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>
-                <version>32.1.3-jre</version>
+                <version>33.7.2-jre</version>
             </dependency>
             <dependency>
                 <groupId>com.google.code.gson</groupId>
