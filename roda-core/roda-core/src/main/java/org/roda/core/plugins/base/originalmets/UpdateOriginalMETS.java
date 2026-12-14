@@ -1959,13 +1959,11 @@ public class UpdateOriginalMETS {
 		            metsPath
 		        );
 		
-				java.io.File file = modelService
-		            .getStorage()
-		            .getDirectAccess(aipPath)
-		            .getPath()
-		            .resolve(Path.of(IPConstants.REPRESENTATIONS))
-		            .resolve(representationId)
-		            .resolve(IPConstants.METS_FILE)
+				java.io.File file = resolveWithinBase(
+		            modelService.getStorage().getDirectAccess(aipPath).getPath(),
+		            IPConstants.REPRESENTATIONS,
+		            representationId,
+		            IPConstants.METS_FILE)
 		            .toFile();
 	
 		        if (file.exists() && metsWrapper.getMets().getFileSec() != null) {
@@ -2053,18 +2051,32 @@ public class UpdateOriginalMETS {
 		Path normalized = Path.of(value).normalize();
 		return !normalized.isAbsolute() && normalized.getNameCount() == 1 && normalized.toString().equals(value);
 	}
-	
+
+	private static Path resolveWithinBase(Path base, String... segments) throws RequestNotValidException {
+		Path normalizedBase = base.toAbsolutePath().normalize();
+		Path target = normalizedBase;
+		for (String segment : segments) {
+			target = target.resolve(segment);
+		}
+		target = target.normalize();
+		if (!target.startsWith(normalizedBase)) {
+			throw new RequestNotValidException("Resolved path is outside the AIP directory");
+		}
+		return target;
+	}
+
 	public static void addDescriptiveMetadataToMETS(DescriptiveMetadata descriptiveMetadata, ModelService modelService) {
-		try { 
-			if (!isValidPathSegment(descriptiveMetadata.getId())) {
-				LOG.warn("Invalid descriptive metadata id '{}', skipping METS update for AIP {}", descriptiveMetadata.getId(),
+		try {
+			String metadataId = descriptiveMetadata.getId();
+			String representationId = descriptiveMetadata.getRepresentationId();
+			if (!isValidPathSegment(metadataId)) {
+				LOG.warn("Invalid descriptive metadata id '{}', skipping METS update for AIP {}", metadataId,
 					descriptiveMetadata.getAipId());
 				return;
 			}
-			if (descriptiveMetadata.getRepresentationId() != null
-				&& !isValidPathSegment(descriptiveMetadata.getRepresentationId())) {
+			if (representationId != null && !isValidPathSegment(representationId)) {
 				LOG.warn("Invalid representation id '{}', skipping METS update for AIP {}",
-					descriptiveMetadata.getRepresentationId(), descriptiveMetadata.getAipId());
+					representationId, descriptiveMetadata.getAipId());
 				return;
 			}
 
@@ -2078,37 +2090,33 @@ public class UpdateOriginalMETS {
 				return;
 			}
 			
-			if (descriptiveMetadata.getRepresentationId() == null) {
+			if (representationId == null) {
 	            metsPath = OriginalMETSUtils.metsPath(
 	                modelService,
-	                aipPath);  
-	            
-	            file = modelService
-	                    .getStorage()
-	                    .getDirectAccess(aipPath)
-	                    .getPath()
-	                    .resolve(IPConstants.DESCRIPTIVE_FOLDER)
-	                    .resolve(descriptiveMetadata.getId())
+	                aipPath);
+
+	            file = resolveWithinBase(
+	                    modelService.getStorage().getDirectAccess(aipPath).getPath(),
+	                    IPConstants.DESCRIPTIVE_FOLDER,
+	                    metadataId)
 	                    .toFile();
-	            
+
 			} else {
 				Path representationPath = Path.of(
 	                    IPConstants.REPRESENTATIONS_FOLDER
-	                ).resolve(Path.of(descriptiveMetadata.getRepresentationId()));
-	
+	                ).resolve(Path.of(representationId));
+
 	            metsPath = OriginalMETSUtils.metsPath(
 	                modelService,
 	                aipPath,
 	                representationPath);
-	            
-	            file = modelService
-	                    .getStorage()
-	                    .getDirectAccess(aipPath)
-	                    .getPath()
-	                    .resolve(IPConstants.REPRESENTATIONS_FOLDER)
-	                    .resolve(descriptiveMetadata.getRepresentationId())
-	                    .resolve(IPConstants.DESCRIPTIVE_FOLDER)
-	                    .resolve(descriptiveMetadata.getId())
+
+	            file = resolveWithinBase(
+	                    modelService.getStorage().getDirectAccess(aipPath).getPath(),
+	                    IPConstants.REPRESENTATIONS_FOLDER,
+	                    representationId,
+	                    IPConstants.DESCRIPTIVE_FOLDER,
+	                    metadataId)
 	                    .toFile();
 	            
 	            isRoot = false;
@@ -2175,19 +2183,26 @@ public class UpdateOriginalMETS {
 	
 	public static void removeDescriptiveMetadataFromMETS(DescriptiveMetadata descriptiveMetadata, ModelService modelService) {
 		try {
+			String representationId = descriptiveMetadata.getRepresentationId();
+			if (representationId != null && !isValidPathSegment(representationId)) {
+				LOG.warn("Invalid representation id '{}', skipping METS update for AIP {}",
+					representationId, descriptiveMetadata.getAipId());
+				return;
+			}
+
 			StoragePath aipPath = ModelUtils.getAIPStoragePath(descriptiveMetadata.getAipId());
 			Path metsPath;
 			boolean isRoot = true;
-			
-			if (descriptiveMetadata.getRepresentationId() == null) {
+
+			if (representationId == null) {
 	            metsPath = OriginalMETSUtils.metsPath(
 	                modelService,
-	                aipPath);  
-	    
+	                aipPath);
+
 			} else {
 				Path representationPath = Path.of(
 	                    IPConstants.REPRESENTATIONS_FOLDER
-	                ).resolve(Path.of(descriptiveMetadata.getRepresentationId()));
+	                ).resolve(Path.of(representationId));
 	
 	            metsPath = OriginalMETSUtils.metsPath(
 	                modelService,
