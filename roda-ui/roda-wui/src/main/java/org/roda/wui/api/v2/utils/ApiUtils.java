@@ -102,8 +102,15 @@ public class ApiUtils {
       + UriUtils.encode(fileName, StandardCharsets.UTF_8);
   }
 
+  /**
+   * @param inline
+   *          serve a request without {@code Range} inline instead of as an
+   *          attachment, so that a browser frame (e.g. the HTML preview) can
+   *          show it. The response is then sandboxed, so archived content
+   *          cannot run scripts in this origin.
+   */
   public static ResponseEntity<StreamingResponseBody> rangeResponse(HttpHeaders headers,
-    RangeConsumesOutputStream consumesOutputStream) {
+    RangeConsumesOutputStream consumesOutputStream, boolean inline) {
     final HttpHeaders responseHeaders = new HttpHeaders();
     StreamingResponseBody responseStream;
 
@@ -111,7 +118,10 @@ public class ApiUtils {
       responseStream = consumesOutputStream::consumeOutputStream;
       responseHeaders.add("Content-Type", consumesOutputStream.getMediaType());
       responseHeaders.add(HttpHeaders.CONTENT_DISPOSITION,
-        "attachment; filename=\"" + consumesOutputStream.getFileName() + "\"");
+        (inline ? "inline" : "attachment") + "; filename=\"" + consumesOutputStream.getFileName() + "\"");
+      if (inline) {
+        responseHeaders.add("Content-Security-Policy", "sandbox");
+      }
       responseHeaders.add("Content-Length", String.valueOf(consumesOutputStream.getSize()));
 
       return ResponseEntity.ok().headers(responseHeaders).body(responseStream);
