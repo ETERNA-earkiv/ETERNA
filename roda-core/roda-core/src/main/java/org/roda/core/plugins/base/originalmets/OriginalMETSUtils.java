@@ -26,7 +26,6 @@ import org.roda.core.data.exceptions.RequestNotValidException;
 
 import org.roda.core.data.v2.ip.StoragePath;
 import org.roda.core.model.ModelService;
-import org.roda.core.storage.StorageService;
 import org.roda_project.commons_ip2.model.IPConstants;
 
 /**
@@ -34,24 +33,38 @@ import org.roda_project.commons_ip2.model.IPConstants;
  */
 public class OriginalMETSUtils {
 
-	public static StorageService mainStorageService;
-
-	public static void setMainStorageService(StorageService storageService) {
-		mainStorageService = storageService;
-	}
-
 	public static Path metsPath(ModelService modelService, StoragePath aipPath)
 			throws AuthorizationDeniedException, GenericException, NotFoundException, RequestNotValidException {
 
-		Path metsPath = mainStorageService.getDirectAccess(aipPath).getPath().resolve(Path.of(IPConstants.METS_FILE));
+		Path metsPath = modelService.getStorage().getDirectAccess(aipPath).getPath().resolve(Path.of(IPConstants.METS_FILE));
 		return metsPath;
 	}
 
 	public static Path metsPath(ModelService modelService, StoragePath aipPath, Path representationPath)
 			throws AuthorizationDeniedException, GenericException, NotFoundException, RequestNotValidException {
 
-		Path metsPath = mainStorageService.getDirectAccess(aipPath).getPath().resolve(representationPath).resolve(Path.of(IPConstants.METS_FILE));
+		if (representationPath.getNameCount() != 2
+			|| !isValidPathSegment(representationPath.getFileName().toString())) {
+			throw new RequestNotValidException("Invalid representation path: " + representationPath);
+		}
+
+		Path metsPath = modelService.getStorage().getDirectAccess(aipPath).getPath().resolve(representationPath).resolve(Path.of(IPConstants.METS_FILE));
 		return metsPath;
+	}
+
+	/**
+	 * Shared identifier rule for METS paths: the value must be exactly one
+	 * relative path component (no separators, not "." or "..").
+	 */
+	public static boolean isValidPathSegment(String value) {
+		if (value == null || value.isBlank()) {
+			return false;
+		}
+		if (value.contains("/") || value.contains("\\") || ".".equals(value) || "..".equals(value)) {
+			return false;
+		}
+		Path normalized = Path.of(value).normalize();
+		return !normalized.isAbsolute() && normalized.getNameCount() == 1 && normalized.toString().equals(value);
 	}
 
 	public static XMLGregorianCalendar currentDateAndTime() throws DatatypeConfigurationException {

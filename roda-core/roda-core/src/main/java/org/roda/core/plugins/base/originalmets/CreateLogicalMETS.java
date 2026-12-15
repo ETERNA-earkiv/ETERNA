@@ -86,10 +86,11 @@ public class CreateLogicalMETS {
 
 		String softwareVersion = RodaCoreFactory.getProperty("core.plugins.base.keep_original_mets.software_version", "NOT DEFINED");
 
+		UpdateOriginalMETS.METS_LOCK.lock();
 		try {
 			StoragePath aipPath = ModelUtils.getAIPStoragePath(aip.getId());
 			StoragePath metsPath = DefaultStoragePath.parse(aipPath, IPConstants.METS_FILE);
-			
+
 			// Check if METS already exists
 			java.io.File file = modelService
                     .getStorage()
@@ -98,6 +99,8 @@ public class CreateLogicalMETS {
                     .resolve(Path.of(IPConstants.METS_FILE))
                     .toFile();
 			if (file.exists()) {
+				// Re-run: keep the existing METS, only complete missing parent/child links
+				handleParentAIP(aip, aipPath, modelService);
 				return;
 			}
 
@@ -143,6 +146,7 @@ public class CreateLogicalMETS {
 	    	structMapType.setTYPE(UpdateOriginalMETS.getStructmapTypePhysical());
 	    	structMapType.setLABEL(UpdateOriginalMETS.getStructmapLabelCsip());
 	    	structMapType.setDiv(UpdateOriginalMETS.getStructMapPackageDiv(structMapType));
+	    	structMapType.getDiv().setLABEL(aip.getId());
 	    	UpdateOriginalMETS.createStructMapResourceDiv(structMapType, "Metadata", metadataFileGrp);
 			mets.getStructMap().add(structMapType);
 	    	
@@ -161,6 +165,8 @@ public class CreateLogicalMETS {
         		| SAXException e) {
 
 	    	LOG.error("Then create the logical METS file {} - Error: ", aip.getId(), e);
+		} finally {
+			UpdateOriginalMETS.METS_LOCK.unlock();
 		}
 	}
 	
@@ -186,8 +192,10 @@ public class CreateLogicalMETS {
                 metsPath
             );
                     
-			UpdateOriginalMETS.handleParentAIP(modelService, aip.getId(), metsWrapper);
-			METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+			if (UpdateOriginalMETS.handleParentAIP(modelService, aip.getId(), metsWrapper)) {
+				// This is the AIP's own root METS
+				UpdateOriginalMETS.writeMETS(metsWrapper.getMets(), metsPath, true);
+			}
 		}		
 	}
 }

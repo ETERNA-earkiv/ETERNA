@@ -56,7 +56,12 @@ public class CreateRepresentationMETS {
 			return;
 		}
 
+		UpdateOriginalMETS.METS_LOCK.lock();
 		try {
+			if (!OriginalMETSUtils.isValidPathSegment(representation.getId())) {
+				throw new RequestNotValidException("Invalid representation identifier: " + representation.getId());
+			}
+
 			StoragePath aipPath = ModelUtils.getAIPStoragePath(representation.getAipId());
 
 			String[] s = {IPConstants.REPRESENTATIONS, representation.getId(), IPConstants.METS_FILE};
@@ -65,6 +70,8 @@ public class CreateRepresentationMETS {
 			try {
 			    // Bad test but necessary
 				modelService.getStorage().getBinary(path);
+				// METS exists: only make sure the AIP's root METS references it (idempotent)
+				UpdateOriginalMETS.addRepresentationToMETS(representation, modelService);
 				return;
 
 			} catch (NotFoundException e) {
@@ -124,6 +131,8 @@ public class CreateRepresentationMETS {
         		| SAXException e) {
 
 	    	LOG.error("Then create the representation {} METS file and AIP {} - Error: ", representation.getId(), representation.getAipId(), e);
+		} finally {
+			UpdateOriginalMETS.METS_LOCK.unlock();
 		}
 	}
 }

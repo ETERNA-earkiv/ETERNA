@@ -7,20 +7,23 @@
  */
 package org.roda.core.plugins.base.originalmets;
 
-import com.google.common.util.concurrent.Striped;
 import jakarta.xml.bind.JAXBException;
 import java.io.File;
 import java.io.InputStream;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.concurrent.locks.Lock;
+import java.util.Iterator;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -129,6 +132,8 @@ public class UpdateOriginalMETS {
     private static final String REPRESENTATION_FILE_PREFIX = "urn:roda:premis:representation:";
 
     private static final String RELATEDPACKAGES = "RELATEDPACKAGES";
+    /** Older format: a div with this label below the package div of the CSIP map. */
+    private static final String LEGACY_RELATEDPACKAGE = "RelatedPackage";
     private static final String ANCESTORS = "Parent";
     private static final String DESCENDENTS = "Children";
     
@@ -142,23 +147,53 @@ public class UpdateOriginalMETS {
     
     private static final String XML_MIME = "application/xml";
     
-    private static final Striped<Lock> FILE_LOCKS = Striped.lock(64);
+    /**
+     * Guards every METS read-modify-write sequence. A single reentrant lock is
+     * used because one update touches several METS files (representation, root,
+     * parents) and per-file locks taken in varying order could deadlock.
+     */
+    static final ReentrantLock METS_LOCK = new ReentrantLock();
+
+    /**
+     * Writes the METS to a temporary file in the same directory, reads it back
+     * (schema validated) and only then atomically replaces the original. The
+     * temporary file is removed if any step fails.
+     */
+    static void writeMETS(Mets mets, Path metsPath, boolean rootMETS)
+        throws IOException, IPException, JAXBException {
+        Path tmp = metsPath.toAbsolutePath().getParent()
+            .resolve("." + metsPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        try {
+            METSUtils.marshallMETS(mets, tmp, rootMETS);
+            try {
+                METSUtils.instantiateMETSFromFile(tmp);
+            } catch (SAXException e) {
+                throw new IOException("Refusing to replace " + metsPath + " with invalid METS", e);
+            }
+            try {
+                Files.move(tmp, metsPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, metsPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static boolean hrefEquals(MdSecType mdSec, String href) {
+        return mdSec.getMdRef() != null && href.equals(mdSec.getMdRef().getHref());
+    }
 
     private static String validatePathComponent(String value, String fieldName) throws RequestNotValidException {
         if (value == null || value.trim().isEmpty()) {
             throw new RequestNotValidException("Invalid " + fieldName + ": value is blank");
         }
 
-        if (value.contains("/") || value.contains("\\") || value.contains("..")) {
-            throw new RequestNotValidException("Invalid " + fieldName + ": path separators or traversal are not allowed");
-        }
-
-        Path p = Path.of(value).normalize();
-        if (p.isAbsolute() || p.getNameCount() != 1 || "..".equals(p.toString())) {
+        if (!OriginalMETSUtils.isValidPathSegment(value)) {
             throw new RequestNotValidException("Invalid " + fieldName + ": must be a single relative path component");
         }
 
-        return p.toString();
+        return value;
     }
 
     public static void addPremisToMETS(
@@ -172,9 +207,10 @@ public class UpdateOriginalMETS {
             return;
         }
 
+        METS_LOCK.lock();
         try {
             StoragePath aipPath = ModelUtils.getAIPStoragePath(pm.getAipId());
-            
+
             // ROOT METS
             if (pm.getRepresentationId() == null) {
                 Path metsPath = OriginalMETSUtils.metsPath(
@@ -213,9 +249,7 @@ public class UpdateOriginalMETS {
                         .getFirst()
                         .getDigiprovMD()
                         .stream()
-                        .filter(m ->
-                            m.getMdRef().getHref().equals(relativeFilePath)
-                        )
+                        .filter(m -> hrefEquals(m, relativeFilePath))
                         .findFirst();
                     if (!fileInMets.isPresent()) {
                         addPremisToMETS(
@@ -309,9 +343,7 @@ public class UpdateOriginalMETS {
                         .getFirst()
                         .getDigiprovMD()
                         .stream()
-                        .filter(m ->
-                            m.getMdRef().getHref().equals(relativeFilePath)
-                        )
+                        .filter(m -> hrefEquals(m, relativeFilePath))
                         .findFirst();
                     if (!fileInMets.isPresent()) {
                         addPremisToMETS(
@@ -345,6 +377,8 @@ public class UpdateOriginalMETS {
                 pm.getAipId(),
                 e
             );
+        } finally {
+            METS_LOCK.unlock();
         }
     }
 
@@ -362,6 +396,7 @@ public class UpdateOriginalMETS {
             return;
         }
 
+        METS_LOCK.lock();
         try {
             StoragePath aipPath = ModelUtils.getAIPStoragePath(aipId);
             Path representationPath = Path.of(
@@ -407,11 +442,9 @@ public class UpdateOriginalMETS {
                     .getFirst()
                     .getDigiprovMD()
                     .stream()
-                    .filter(m ->
-                        m.getMdRef().getHref().equals(relativeFilePath)
-                    )
+                    .filter(m -> hrefEquals(m, relativeFilePath))
                     .findFirst();
-                
+
                 if (fileInMets.isPresent()) {
                 	metsWrapper
                     .getMets()
@@ -451,43 +484,73 @@ public class UpdateOriginalMETS {
                 representationId,
                 e
             );
+        } finally {
+            METS_LOCK.unlock();
         }
     }
 
-    public static void handleParentAIP(
+    /**
+     * Updates the Parent link in the child's METS (held in {@code metsWrapper},
+     * written by the caller) and the Children links in the old and new parent's
+     * METS. The new parent is only updated when its METS exists.
+     *
+     * @return true if {@code metsWrapper} was changed and needs to be written.
+     */
+    public static boolean handleParentAIP(
         ModelService modelService,
         String aipId,
         MetsWrapper metsWrapper
     )
-        throws 
-        	AuthorizationDeniedException, 
+        throws
+        	AuthorizationDeniedException,
         	DatatypeConfigurationException,
-        	GenericException, 
-        	IOException, 
-        	IPException, 
-        	JAXBException, 
-        	NotFoundException, 
-        	RequestNotValidException, 
-        	SAXException 
+        	GenericException,
+        	IOException,
+        	IPException,
+        	JAXBException,
+        	NotFoundException,
+        	RequestNotValidException,
+        	SAXException
+    {
+        METS_LOCK.lock();
+        try {
+            return handleParentAIPLocked(modelService, aipId, metsWrapper);
+        } finally {
+            METS_LOCK.unlock();
+        }
+    }
+
+    private static boolean handleParentAIPLocked(
+        ModelService modelService,
+        String aipId,
+        MetsWrapper metsWrapper
+    )
+        throws
+        	AuthorizationDeniedException,
+        	DatatypeConfigurationException,
+        	GenericException,
+        	IOException,
+        	IPException,
+        	JAXBException,
+        	NotFoundException,
+        	RequestNotValidException,
+        	SAXException
     {
         AIP aip = modelService.retrieveAIP(aipId);
         AIP parentAIP = null;
+        boolean changed = false;
 
         if (aip.getParentId() != null) {
             parentAIP = modelService.retrieveAIP(
                 modelService.retrieveAIP(aipId).getParentId()
             );
-            
-            if (!isMETSExists(modelService, parentAIP)) {
-            	return;
-            }
         }
-        
+
         DivType divType = getStructMapRelatedPackageDiv(metsWrapper);
         Optional<DivType> optionalAncestorDivType = divType
             .getDiv()
             .stream()
-            .filter(d -> d.getLABEL().equals(ANCESTORS))
+            .filter(d -> ANCESTORS.equals(d.getLABEL()))
             .findFirst();
 
         if (parentAIP != null) {
@@ -504,7 +567,7 @@ public class UpdateOriginalMETS {
             Optional<DivType.Mptr> optionalDivTypeMptr = ancestorDivType
                 .getMptr()
                 .stream()
-                .filter(m -> m.getHref().equals(pId))
+                .filter(m -> pId.equals(m.getHref()))
                 .findFirst();
 
             if (!optionalDivTypeMptr.isPresent()) {
@@ -521,16 +584,21 @@ public class UpdateOriginalMETS {
                 }
 
                 ancestorDivType.getMptr().clear();
-                
+
                 DivType.Mptr divTypeMptr = createMptrDivType(parentAIP.getId());
                 ancestorDivType.getMptr().add(divTypeMptr);
+                changed = true;
+            }
+
+            // Idempotent: only writes the parent's METS when the Children link is missing
+            if (isMETSExists(modelService, parentAIP)) {
                 addDescendentToParent(modelService, aipId, parentAIP.getId());
             }
-            
+
         } else {
             if (optionalAncestorDivType.isPresent()) {
                 DivType ancestorDivType = optionalAncestorDivType.get();
-                
+
                 Optional<DivType.Mptr> optionalDivTypeMptr = ancestorDivType
                     .getMptr()
                     .stream()
@@ -541,22 +609,25 @@ public class UpdateOriginalMETS {
                         aipId,
                         optionalDivTypeMptr.get().getHref()
                     );
+                    changed = true;
                 }
 
                 ancestorDivType.getMptr().clear();
             }
         }
+        return changed;
     }
-  
+
     public static DivType getStructMapRelatedPackageDiv(MetsWrapper metsWrapper) {
     	StructMapType structMapType = null;
-    	
+
     	for (StructMapType smt : metsWrapper.getMets().getStructMap()) {
-    		if (smt.getLABEL().equals(RELATEDPACKAGES)) {	
+    		if (RELATEDPACKAGES.equals(smt.getLABEL())) {
     			structMapType = smt;
+    			break;
     		}
     	}
-    	
+
     	DivType relatedPackageDivType = null;
         if (structMapType == null) {
         	structMapType = new StructMapType();
@@ -565,13 +636,40 @@ public class UpdateOriginalMETS {
         	relatedPackageDivType = new DivType();
             relatedPackageDivType.setID("uuid-" + UUID.randomUUID().toString());
             structMapType.setDiv(relatedPackageDivType);
+            migrateLegacyRelatedPackage(metsWrapper, relatedPackageDivType);
             metsWrapper.getMets().getStructMap().add(structMapType);
-            
+
         } else {
+        	if (structMapType.getDiv() == null) {
+        		DivType div = new DivType();
+        		div.setID("uuid-" + UUID.randomUUID().toString());
+        		structMapType.setDiv(div);
+        	}
         	relatedPackageDivType = structMapType.getDiv();
         }
-        
+
         return relatedPackageDivType;
+    }
+
+    /**
+     * Moves the Parent/Children divs of the older "RelatedPackage" div (stored
+     * below a map's package div) into the RELATEDPACKAGES map, so that links are
+     * added and removed where they actually are.
+     */
+    private static void migrateLegacyRelatedPackage(MetsWrapper metsWrapper, DivType relatedPackageDivType) {
+    	for (StructMapType smt : metsWrapper.getMets().getStructMap()) {
+    		if (smt.getDiv() == null) {
+    			continue;
+    		}
+    		Iterator<DivType> it = smt.getDiv().getDiv().iterator();
+    		while (it.hasNext()) {
+    			DivType legacyDiv = it.next();
+    			if (LEGACY_RELATEDPACKAGE.equals(legacyDiv.getLABEL())) {
+    				relatedPackageDivType.getDiv().addAll(legacyDiv.getDiv());
+    				it.remove();
+    			}
+    		}
+    	}
     }
     
     public static DivType getStructMapPackageDiv(StructMapType structMapType) {
@@ -592,8 +690,8 @@ public class UpdateOriginalMETS {
     	StructMapType structMapType = null;
         if (!metsWrapper.getMets().getStructMap().isEmpty()) {
         	for (StructMapType smt : metsWrapper.getMets().getStructMap()) {
-        		if (smt.getTYPE().equals(STRUCTMAP_TYPE_PHYSICAL)
-        				&& smt.getLABEL().equals(STRUCTMAP_LABEL_CSIP)) {
+        		if (STRUCTMAP_TYPE_PHYSICAL.equals(smt.getTYPE())
+        				&& STRUCTMAP_LABEL_CSIP.equals(smt.getLABEL())) {
         			
         			structMapType = smt;
         			break;
@@ -620,7 +718,7 @@ public class UpdateOriginalMETS {
                 .getDiv()
                 .getDiv()
                 .stream()
-                .filter(s -> s.getLABEL().equals(label))
+                .filter(s -> Objects.equals(label, s.getLABEL()))
                 .toList();
     }
 
@@ -652,7 +750,7 @@ public class UpdateOriginalMETS {
         Optional<DivType> optionalDescendentsDivType = divType
             .getDiv()
             .stream()
-            .filter(f -> f.getLABEL().equals(DESCENDENTS))
+            .filter(f -> DESCENDENTS.equals(f.getLABEL()))
             .findFirst();
 
         if (!optionalDescendentsDivType.isPresent()) {
@@ -661,23 +759,23 @@ public class UpdateOriginalMETS {
             descendentsDivType.getMptr().add(createMptrDivType(aipId));
             metsWrapper.getMets().getMetsHdr()
     			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-            METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+            writeMETS(metsWrapper.getMets(), metsPath, true);
             updateLastModDateInParentMETS(modelService.retrieveAIP(parentAipId), modelService);
-            
+
         } else {
             Optional<DivType.Mptr> optionalDivTypeMptr =
                 optionalDescendentsDivType
                     .get()
                     .getMptr()
                     .stream()
-                    .filter(m -> m.getHref().equals(aipId))
+                    .filter(m -> aipId.equals(m.getHref()))
                     .findFirst();
 
             if (!optionalDivTypeMptr.isPresent()) {
                 optionalDescendentsDivType = divType
                     .getDiv()
                     .stream()
-                    .filter(f -> f.getLABEL().equals(DESCENDENTS))
+                    .filter(f -> DESCENDENTS.equals(f.getLABEL()))
                     .findFirst();
                 optionalDescendentsDivType
                     .get()
@@ -685,7 +783,7 @@ public class UpdateOriginalMETS {
                     .add(createMptrDivType(aipId));
                 metsWrapper.getMets().getMetsHdr()
         			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-                METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+                writeMETS(metsWrapper.getMets(), metsPath, true);
             	updateLastModDateInParentMETS(modelService.retrieveAIP(parentAipId), modelService);
             }
         }
@@ -709,6 +807,10 @@ public class UpdateOriginalMETS {
     {
         StoragePath parentAipPath = ModelUtils.getAIPStoragePath(parentAipId);
         Path metsPath = OriginalMETSUtils.metsPath(modelService, parentAipPath);
+        if (!Files.exists(metsPath)) {
+            LOG.debug("Parent AIP {} has no METS, nothing to remove for child {}", parentAipId, aipId);
+            return;
+        }
         MetsWrapper metsWrapper = new MetsWrapper(
             METSUtils.instantiateMETSFromFile(metsPath),
             metsPath
@@ -718,7 +820,7 @@ public class UpdateOriginalMETS {
         Optional<DivType> optionalDescendentsDivType = divType
             .getDiv()
             .stream()
-            .filter(f -> f.getLABEL().equals(DESCENDENTS))
+            .filter(f -> DESCENDENTS.equals(f.getLABEL()))
             .findFirst();
 
         if (optionalDescendentsDivType.isPresent()) {
@@ -727,7 +829,7 @@ public class UpdateOriginalMETS {
                     .get()
                     .getMptr()
                     .stream()
-                    .filter(m -> m.getHref().equals(aipId))
+                    .filter(m -> aipId.equals(m.getHref()))
                     .findFirst();
             if (optionalDivTypeMptr.isPresent()) {
                 optionalDescendentsDivType
@@ -736,7 +838,7 @@ public class UpdateOriginalMETS {
                     .remove(optionalDivTypeMptr.get());
                 metsWrapper.getMets().getMetsHdr()
     				.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-                METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+                writeMETS(metsWrapper.getMets(), metsPath, true);
             	updateLastModDateInParentMETS(modelService.retrieveAIP(parentAipId), modelService);
             }
         }
@@ -765,8 +867,13 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
-        
-        removeDescendentFromParent(modelService, removedAipId, parentAipId);
+
+        METS_LOCK.lock();
+        try {
+            removeDescendentFromParent(modelService, removedAipId, parentAipId);
+        } finally {
+            METS_LOCK.unlock();
+        }
     }
 
     public static DivType createDivType(String type, String label) {
@@ -832,7 +939,7 @@ public class UpdateOriginalMETS {
             .getMetsHdr()
             .setLASTMODDATE(OriginalMETSUtils.dateAndTimeFromLong(file.lastModified()));
 
-        METSUtils.marshallMETS(mets, metsPath, isRoot);
+        writeMETS(mets, metsPath, isRoot);
     }
 
     private static void checkAmdSec(MetsWrapper metsWrapper)
@@ -902,35 +1009,83 @@ public class UpdateOriginalMETS {
     		JAXBException, 
     		NotFoundException, 
     		RequestNotValidException, 
-    		SAXException, 
-    		AuthorizationDeniedException 
+    		SAXException,
+    		AuthorizationDeniedException
     {
-    	
+    	METS_LOCK.lock();
+    	try {
+    		addRepresentationToMETSLocked(representation, modelService);
+    	} finally {
+    		METS_LOCK.unlock();
+    	}
+    }
+
+    /**
+     * Idempotent: when the root METS already references the representation only
+     * its checksum and size are refreshed; a partial reference is rebuilt.
+     */
+    private static void addRepresentationToMETSLocked(
+    	Representation representation,
+    	ModelService modelService
+    )
+    	throws GenericException,
+    		IOException,
+    		DatatypeConfigurationException,
+    		IPException,
+    		JAXBException,
+    		NotFoundException,
+    		RequestNotValidException,
+    		SAXException,
+    		AuthorizationDeniedException
+    {
     	AIP aip = modelService.retrieveAIP(representation.getAipId());
     	StoragePath aipPath = ModelUtils.getAIPStoragePath(representation.getAipId());
     	Path metsPath = OriginalMETSUtils.metsPath(
                 modelService,
                 aipPath
             );
+    	if (!Files.exists(metsPath)) {
+    		LOG.debug("AIP {} has no root METS, representation {} not referenced", aip.getId(), representation.getId());
+    		return;
+    	}
         MetsWrapper metsWrapper = new MetsWrapper(
             METSUtils.instantiateMETSFromFile(metsPath),
             metsPath
         );
-        
+
+        String representationLabel = REPRESENTATIONS + "/" + representation.getId();
         DivType packageDivType = getStructMapPackageDiv(getStructMapPackage(metsWrapper));
-        DivType representationDivType = new DivType();
-        representationDivType.setID("uuid-" + UUID.randomUUID().toString());
-        representationDivType.setTYPE(REPRESENTATION);
-        representationDivType.setLABEL(REPRESENTATIONS + "/" + representation.getId());
-        packageDivType.getDiv().add(representationDivType);
-        
+        DivType existingDiv = packageDivType.getDiv().stream()
+        	.filter(d -> representationLabel.equals(d.getLABEL()))
+        	.findFirst().orElse(null);
+
         FileSec fileSec = metsWrapper.getMets().getFileSec();
         if (fileSec == null) {
         	fileSec = new FileSec();
             fileSec.setID("uuid-" + UUID.randomUUID().toString());
-            metsWrapper.getMets().setFileSec(fileSec);   
+            metsWrapper.getMets().setFileSec(fileSec);
         }
-        
+        FileGrp existingFileGrp = fileSec.getFileGrp().stream()
+        	.filter(fg -> representationLabel.equals(fg.getUSE()))
+        	.findFirst().orElse(null);
+
+        if (existingDiv != null && existingFileGrp != null && !existingFileGrp.getFile().isEmpty()) {
+        	updateRepresentationInRootMETS(aip, representation.getId(), modelService);
+        	return;
+        }
+        if (existingDiv != null) {
+        	packageDivType.getDiv().remove(existingDiv);
+        }
+        if (existingFileGrp != null) {
+        	fileSec.getFileGrp().remove(existingFileGrp);
+        }
+
+        DivType representationDivType = new DivType();
+        representationDivType.setID("uuid-" + UUID.randomUUID().toString());
+        representationDivType.setTYPE(REPRESENTATION);
+        representationDivType.setLABEL(representationLabel);
+        packageDivType.getDiv().add(representationDivType);
+
         FileGrp fileGrp = new FileGrp();
         fileGrp.setID("uuid-" + UUID.randomUUID().toString());
         fileGrp.setUSE(REPRESENTATIONS + "/" + representation.getId());
@@ -950,15 +1105,13 @@ public class UpdateOriginalMETS {
                 .resolve(Path.of(representation.getId()))
                 .resolve(IPConstants.METS_FILE)
                 .toFile();
+        byte[] representationMets = Files.readAllBytes(file.toPath());
         FileType fileType = new FileType();
         fileType.setID("uuid-" + UUID.randomUUID().toString());
         fileType.setMIMETYPE("text/xml");
         fileType.setCREATED(OriginalMETSUtils.currentDateAndTime());
-        fileType.setSIZE(FileUtils.sizeOf(file));
-        fileType.setCHECKSUM(
-                DigestUtils.md5Hex(
-                        java.nio.file.Files.readAllBytes(file.toPath())
-                    ).toUpperCase());
+        fileType.setSIZE(Long.valueOf(representationMets.length));
+        fileType.setCHECKSUM(DigestUtils.md5Hex(representationMets).toUpperCase());
         fileType.setCHECKSUMTYPE("MD5");
         fileType.getFLocat().add(flocat);
         fileGrp.getFile().add(fileType);
@@ -972,7 +1125,7 @@ public class UpdateOriginalMETS {
       
 		metsWrapper.getMets().getMetsHdr()
 			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-    	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+    	writeMETS(metsWrapper.getMets(), metsPath, true);
     	if (aip.getParentId() != null) {
     		updateLastModDateInParentMETS(modelService.retrieveAIP(aip.getParentId()), modelService);
     	}
@@ -999,39 +1152,39 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
- 
-    	StoragePath aipPath = ModelUtils.getAIPStoragePath(aipId);
-        Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath);
-        MetsWrapper metsWrapper = new MetsWrapper(
-            METSUtils.instantiateMETSFromFile(metsPath),
-            metsPath
-        );
-        
-        DivType packageDivType = getStructMapPackageDiv(getStructMapPackage(metsWrapper));
-        for (DivType dt : packageDivType.getDiv()) {
-        	if (dt.getLABEL().equals(REPRESENTATIONS + "/" + representationId)) {
-        		packageDivType.getDiv().remove(dt);
-        		break;
-        	}
+
+        METS_LOCK.lock();
+        try {
+	    	StoragePath aipPath = ModelUtils.getAIPStoragePath(aipId);
+	        Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath);
+	        if (!Files.exists(metsPath)) {
+	        	LOG.debug("AIP {} has no root METS, nothing to remove for representation {}", aipId, representationId);
+	        	return;
+	        }
+	        MetsWrapper metsWrapper = new MetsWrapper(
+	            METSUtils.instantiateMETSFromFile(metsPath),
+	            metsPath
+	        );
+
+	        String representationLabel = REPRESENTATIONS + "/" + representationId;
+	        DivType packageDivType = getStructMapPackageDiv(getStructMapPackage(metsWrapper));
+	        packageDivType.getDiv().removeIf(dt -> representationLabel.equals(dt.getLABEL()));
+
+	        FileSec fileSec = metsWrapper.getMets().getFileSec();
+	        if (fileSec != null) {
+	        	fileSec.getFileGrp().removeIf(fg -> representationLabel.equals(fg.getUSE()));
+	        }
+
+	    	AIP aip = modelService.retrieveAIP(aipId);
+	    	metsWrapper.getMets().getMetsHdr()
+				.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
+	    	writeMETS(metsWrapper.getMets(), metsPath, true);
+	    	if (aip.getParentId() != null) {
+	    		updateLastModDateInParentMETS(modelService.retrieveAIP(aip.getParentId()), modelService);
+	    	}
+        } finally {
+        	METS_LOCK.unlock();
         }
-        
-        FileSec fileSec = metsWrapper.getMets().getFileSec();
-        if (fileSec != null) {
-        	for (FileGrp fg : fileSec.getFileGrp()) {
-        		if (fg.getUSE().equals(REPRESENTATIONS + "/" + representationId)) {
-        			fileSec.getFileGrp().remove(fg);
-        			break;
-        		}
-        	}
-        }
-	
-    	AIP aip = modelService.retrieveAIP(aipId);
-    	metsWrapper.getMets().getMetsHdr()
-			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-    	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
-    	if (aip.getParentId() != null) {
-    		updateLastModDateInParentMETS(modelService.retrieveAIP(aip.getParentId()), modelService);
-    	}
     }
 
     public static void updateAIPTypeInMETS(AIP aip, ModelService modelService) {
@@ -1042,7 +1195,8 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
-    	
+
+    	METS_LOCK.lock();
     	try {
     		StoragePath aipPath = ModelUtils.getAIPStoragePath(aip.getId());
             Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath);
@@ -1054,7 +1208,7 @@ public class UpdateOriginalMETS {
             metsWrapper.getMets().setTYPE(aip.getType());
             metsWrapper.getMets().getMetsHdr()
 				.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-        	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+        	writeMETS(metsWrapper.getMets(), metsPath, true);
         	if (aip.getParentId() != null) {
         		updateLastModDateInParentMETS(modelService.retrieveAIP(aip.getParentId()), modelService);
         	}
@@ -1070,6 +1224,8 @@ public class UpdateOriginalMETS {
         		| SAXException e) {
     	
 			LOG.error("Then update the AIP-type in AIP {} - Error: ", aip.getId(), e);
+		} finally {
+			METS_LOCK.unlock();
 		}
     	
     }
@@ -1084,7 +1240,8 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
-        
+
+    	METS_LOCK.lock();
     	try {
     		Path representationPath = Path.of(
                     IPConstants.REPRESENTATIONS_FOLDER
@@ -1102,7 +1259,7 @@ public class UpdateOriginalMETS {
             AIP aip = modelService.retrieveAIP(representation.getAipId());
             metsWrapper.getMets().getMetsHdr()
 				.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-        	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+        	writeMETS(metsWrapper.getMets(), metsPath, false);
         	updateRepresentationInRootMETS(aip, representation.getId(), modelService);
         	updateLastModDateInParentMETS(aip, modelService);
 	
@@ -1117,6 +1274,8 @@ public class UpdateOriginalMETS {
         		| SAXException e) {
     	
 			LOG.error("Then update the Representation-type in {} within AIP {} - Error: ", representation.getId(), representation.getAipId(), e);
+		} finally {
+			METS_LOCK.unlock();
 		}
     	
     }
@@ -1143,7 +1302,8 @@ public class UpdateOriginalMETS {
     private static void addFolderToMETS(
     		org.roda.core.data.v2.ip.File file,
     		ModelService modelService) {
-    	
+
+    	METS_LOCK.lock();
     	try {
 	    	AIP aip = modelService.retrieveAIP(file.getAipId());
 	    	Optional<Representation> representation = 
@@ -1173,7 +1333,7 @@ public class UpdateOriginalMETS {
         			
     	        	metsWrapper.getMets().getMetsHdr()
                 		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-    	        	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+    	        	writeMETS(metsWrapper.getMets(), metsPath, false);
     	        	updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
     	        	updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);	
         		}	
@@ -1190,6 +1350,8 @@ public class UpdateOriginalMETS {
         		| SAXException e) {
     	
 			LOG.error("Then added folder {} to the representation {} METS file within AIP {} - Error: ", file.getId(), file.getRepresentationId(), file.getAipId(), e);
+		} finally {
+			METS_LOCK.unlock();
 		}
     }
     
@@ -1213,11 +1375,7 @@ public class UpdateOriginalMETS {
 	    			.resolve(Path.of(representation.get().getId()));
 	    		
 	    		Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath, representationPath);
-	        	MetsWrapper metsWrapper = new MetsWrapper(
-	                METSUtils.instantiateMETSFromFile(metsPath),
-	                metsPath
-	            );
-	        	
+
 	        	String fileFullname = "";
 	            String mime = "";
 	            
@@ -1282,22 +1440,33 @@ public class UpdateOriginalMETS {
 	            fileType.setCHECKSUMTYPE("MD5");
 	            fileType.getFLocat().add(flocat);
 	        	
-	            FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
-	            dataFileGrp.getFile().add(fileType);
+	            // Siegfried (above) runs outside the lock; only the METS read-modify-write is guarded
+	            METS_LOCK.lock();
+	            try {
+		        	MetsWrapper metsWrapper = new MetsWrapper(
+		                METSUtils.instantiateMETSFromFile(metsPath),
+		                metsPath
+		            );
 
-	            DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, file.getRepresentationId());
-	            DivType dt = findDivByPath(dataDiv, file.getPath());
-        		if (dt != null) {
-        			DivType.Fptr fptr = new DivType.Fptr();
-        			fptr.setFILEID(fileType);
-        			dt.getFptr().add(fptr);
-        			
-    	        	metsWrapper.getMets().getMetsHdr()
-                		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-    	        	METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
-    	        	updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
-    	        	updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
-        		}
+		            DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, file.getRepresentationId());
+		            DivType dt = findDivByPath(dataDiv, file.getPath());
+	        		if (dt != null) {
+	        			FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
+	        			dataFileGrp.getFile().add(fileType);
+
+	        			DivType.Fptr fptr = new DivType.Fptr();
+	        			fptr.setFILEID(fileType);
+	        			dt.getFptr().add(fptr);
+
+	    	        	metsWrapper.getMets().getMetsHdr()
+	                		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
+	    	        	writeMETS(metsWrapper.getMets(), metsPath, false);
+	    	        	updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
+	    	        	updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
+	        		}
+	            } finally {
+	            	METS_LOCK.unlock();
+	            }
 	    	}
 	    	
 		} catch (AuthorizationDeniedException
@@ -1316,27 +1485,30 @@ public class UpdateOriginalMETS {
     
     private static DivType getStructMapRepresentationDataDiv(MetsWrapper metsWrapper, String representationId) {
     	StructMapType structMap = getStructMapPackage(metsWrapper);
-    	DivType representationDataDiv = null;
-    	
-    	if (structMap.getDiv() == null
-    			|| (structMap.getDiv() != null && !structMap.getDiv().getLABEL().equals(representationId))) {
-    		
-    		FileGrp fileGrp = createFileGrpRepresentation(representationId);
-    		if (metsWrapper.getMets().getFileSec() == null) {
-    			metsWrapper.getMets().setFileSec(new FileSec());
-    		}
-    		metsWrapper.getMets().getFileSec().getFileGrp().add(fileGrp);
+    	String dataUse = REPRESENTATIONS + "/" + representationId + "/data";
+
+    	if (structMap.getDiv() == null) {
+    		// New or incomplete CSIP map: build root and Data division, reusing an existing data file group
+    		createStructMapRepresentationDiv(structMap, representationId, getFileGrp(metsWrapper, dataUse));
     	}
-    	
-    	if (structMap.getDiv().getLABEL().equals(representationId)) {
-    		for (DivType dt : structMap.getDiv().getDiv()) {
-    			if (dt.getLABEL().toLowerCase().equals("data")) {
-    				representationDataDiv = dt;
-    			}
+
+    	DivType rootDiv = structMap.getDiv();
+    	if (!representationId.equals(rootDiv.getLABEL())) {
+    		return null;
+    	}
+
+    	for (DivType dt : rootDiv.getDiv()) {
+    		if ("data".equalsIgnoreCase(dt.getLABEL())) {
+    			return dt;
     		}
     	}
 
-    	return representationDataDiv;
+    	DivType dataDiv = createDivType(null, "Data");
+    	Fptr fptr = new Fptr();
+    	fptr.setFILEID(getFileGrp(metsWrapper, dataUse));
+    	dataDiv.getFptr().add(fptr);
+    	rootDiv.getDiv().add(dataDiv);
+    	return dataDiv;
     }
     
     private static FileGrp getFileGrp(MetsWrapper metsWrapper, String useLabel){
@@ -1349,7 +1521,7 @@ public class UpdateOriginalMETS {
     	
     	FileSec.FileGrp fileGrp = null;
     	for (FileSec.FileGrp fg : metsWrapper.getMets().getFileSec().getFileGrp()) {
-    		if (fg.getUSE().equals(useLabel)) {
+    		if (useLabel.equals(fg.getUSE())) {
     			fileGrp = fg;
     			break;
     		}
@@ -1383,46 +1555,63 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
-        
-    	if (file.isDirectory()) {
-    		removeFolderFromMETS(file, modelService);
-    		
-    	} else if (!file.isDirectory()) {
-    		removeFileFromMETS(file, modelService);
+
+    	METS_LOCK.lock();
+    	try {
+	    	if (file.isDirectory()) {
+	    		removeFolderFromMETS(file, modelService);
+
+	    	} else if (!file.isDirectory()) {
+	    		removeFileFromMETS(file, modelService);
+	    	}
+    	} finally {
+    		METS_LOCK.unlock();
     	}
     }
-    
+
+    /** Walks the path from topDiv without modifying the caller's list. */
     private static DivType findDivByPath(DivType topDiv, List<String> path) {
-    	if (topDiv == null) {
-    		return null;
-    	}
-    	
-    	if (path.isEmpty()) {
-    		return topDiv;	
-    	}
-    
-    	DivType nextDiv = null;
-		for (DivType divType : topDiv.getDiv()) {
-			if (divType.getLABEL().equals(path.getFirst())) {
-				nextDiv = divType;
-				path.remove(0);
-				break;
-			}	
-		}
-	    
-		return findDivByPath(nextDiv, path);
+    	return findDivByPath(topDiv, path, false);
     }
-    
+
+    /** As findDivByPath, but creates missing folder divisions. */
+    private static DivType findOrCreateDivByPath(DivType topDiv, List<String> path) {
+    	return findDivByPath(topDiv, path, true);
+    }
+
+    private static DivType findDivByPath(DivType topDiv, List<String> path, boolean create) {
+    	DivType current = topDiv;
+    	for (String segment : path) {
+    		if (current == null) {
+    			return null;
+    		}
+    		DivType next = null;
+    		for (DivType divType : current.getDiv()) {
+    			if (Objects.equals(segment, divType.getLABEL())) {
+    				next = divType;
+    				break;
+    			}
+    		}
+    		if (next == null && create) {
+    			next = createDivType(null, segment);
+    			current.getDiv().add(next);
+    		}
+    		current = next;
+    	}
+    	return current;
+    }
+
+    /** Collects all descendant divisions of topDiv (depth first, every branch). */
     private static List<DivType> findSubDiv(DivType topDiv, List<DivType> subDivType) {
     	if (topDiv == null) {
-    		return null;
+    		return subDivType;
     	}
-    	
+
 		for (DivType divType : topDiv.getDiv()) {
-				subDivType.add(divType);
-				return findSubDiv(divType, subDivType);	
+			subDivType.add(divType);
+			findSubDiv(divType, subDivType);
 		}
-	    
+
 		return subDivType;
     }
     
@@ -1482,7 +1671,7 @@ public class UpdateOriginalMETS {
 		        		parentDiv.getDiv().remove(divTypeToRemove);
 		        		metsWrapper.getMets().getMetsHdr()
                 			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-		        		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+		        		writeMETS(metsWrapper.getMets(), metsPath, false);
 		        		updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
 		        		updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
 		        	}
@@ -1529,28 +1718,31 @@ public class UpdateOriginalMETS {
 	            );
 	        	
 	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + file.getRepresentationId() + "/data");
+	        	String fileHref = HREF_DATA_PREFIX + constructFilepath(file);
 	        	List<FileType> filesToRemove = new ArrayList<>();
 	        	for (FileType fileType : dataFileGrp.getFile()) {
 	    			for (FileType.FLocat flocat : fileType.getFLocat()) {
-	    				if (flocat.getHref().equals(HREF_DATA_PREFIX + constructFilepath(file))) {
+	    				if (fileHref.equals(flocat.getHref())) {
 	    					filesToRemove.add(fileType);
 	    				}
 	    			}
 	        	}
-	        	
+
 	        	DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, file.getRepresentationId());
-	        	
+
 	        	if (!filesToRemove.isEmpty()) {
 	        		for (FileType fileType : filesToRemove) {
 	        			dataFileGrp.getFile().remove(fileType);
+	        			// A missing division or Fptr is an empty result: the file entry is still removed
 	        			DivAndFptr divAndFptr = findDivAndFptrByPathAndFileId(dataDiv, file.getPath(), fileType);
-		        		DivType dt = divAndFptr.getDivType();
-		        		dt.getFptr().remove(divAndFptr.getFptr());
+	        			if (divAndFptr != null) {
+	        				divAndFptr.getDivType().getFptr().remove(divAndFptr.getFptr());
+	        			}
 	        		}
 	        				
 	        		metsWrapper.getMets().getMetsHdr()
                 		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-	        		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+	        		writeMETS(metsWrapper.getMets(), metsPath, false);
 	        		updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
 	        		updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
 	        	}
@@ -1573,6 +1765,9 @@ public class UpdateOriginalMETS {
     private static DivAndFptr findDivAndFptrByPathAndFileId(DivType topDiv, List<String> path, FileType fileType) {
     	DivAndFptr divAndFptr = null;
     	DivType divType = findDivByPath(topDiv, path);
+    	if (divType == null || fileType == null) {
+    		return null;
+    	}
 		for (Fptr fptr : divType.getFptr()) {
 			if (fptr.getFILEID().equals(fileType)) {
 				divAndFptr = new DivAndFptr(divType, fptr);
@@ -1600,189 +1795,216 @@ public class UpdateOriginalMETS {
     		org.roda.core.data.v2.ip.File fileToMove,
     		org.roda.core.data.v2.ip.File newFile,
     		ModelService modelService) {
-    	
+
         boolean keepOriginalMets = RodaCoreFactory.getProperty(
                 RodaConstants.CORE_PLUGINS_BASE_KEEP_ORIGINAL_METS,
                 false);
         if (!keepOriginalMets) {
             return;
         }
-        
-    	if (fileToMove.isDirectory()) {
-    		moveFolderInMETS(fileToMove, newFile, modelService);
-    		
-    	} else if (!fileToMove.isDirectory()) {
-    		moveFileInMETS(fileToMove, newFile, modelService);
+
+        METS_LOCK.lock();
+        try {
+        	moveInMETS(fileToMove, newFile, modelService);
+
+        } catch (AuthorizationDeniedException
+				| DatatypeConfigurationException
+        		| IOException
+        		| IPException
+        		| JAXBException
+        		| GenericException
+                | NotFoundException
+        		| RequestNotValidException
+        		| SAXException e) {
+
+			LOG.error("Then moved {} in the representation {} METS file within AIP {} - Error: ", fileToMove.getId(), fileToMove.getRepresentationId(), fileToMove.getAipId(), e);
+        } finally {
+        	METS_LOCK.unlock();
+        }
+    }
+
+    /** A representation METS.xml read into memory. */
+    private record RepresentationMets(AIP aip, String representationId, Path metsPath, MetsWrapper metsWrapper) {
+    	DivType dataDiv() {
+    		return getStructMapRepresentationDataDiv(metsWrapper, representationId);
+    	}
+
+    	FileGrp dataFileGrp() {
+    		return getFileGrp(metsWrapper, REPRESENTATIONS + "/" + representationId + "/data");
     	}
     }
-    
-    private static void moveFolderInMETS(
-    		org.roda.core.data.v2.ip.File fileToMove,
-    		org.roda.core.data.v2.ip.File newFile,
-    		ModelService modelService) {
-    	
-    	try {
-	    	AIP aip = modelService.retrieveAIP(fileToMove.getAipId());
-	    	Optional<Representation> representation = 
-	    			aip.getRepresentations()
-	    			.stream()
-	    			.filter(r -> r.getId().equals(fileToMove.getRepresentationId()))
-	    			.findFirst();
-	    	
-	    	if (representation.isPresent()) {
-	    		StoragePath aipPath = ModelUtils.getAIPStoragePath(fileToMove.getAipId());
-	    		Path representationPath = Path.of(
-	                    IPConstants.REPRESENTATIONS_FOLDER
-	                )
-	    			.resolve(Path.of(representation.get().getId()));
-	    		
-	    		Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath, representationPath);
-	        	MetsWrapper metsWrapper = new MetsWrapper(
-	                METSUtils.instantiateMETSFromFile(metsPath),
-	                metsPath
-	            );
-	        	
-	        	String oldFilePath = HREF_DATA_PREFIX + constructFilepath(fileToMove);
-	        	String newFilePath = HREF_DATA_PREFIX + constructFilepath(newFile);
-	        	
-	        	DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, fileToMove.getRepresentationId());
-	        	DivType parentDiv = findDivByPath(dataDiv, fileToMove.getPath());
-	        	
-	        	if (parentDiv != null) {
-	        		List<String> path = new ArrayList<String>();
-	        		path.add(fileToMove.getId());
-	        		DivType divTypeToMove = findDivByPath(parentDiv, path);
-		        	if (divTypeToMove != null) {
-		        		parentDiv.getDiv().remove(divTypeToMove);
-		        		
-		        		DivType newParentDiv = findDivByPath(dataDiv, newFile.getPath());
-		        		if (newParentDiv != null) {
-		        			newParentDiv.getDiv().add(divTypeToMove);
 
-		        			renameFlocatByHref(
-		        					metsWrapper, 
-		        					oldFilePath, 
-		        					newFilePath,
-		        					representation.get().getId());
-		        		}
-		        		
-		        		metsWrapper.getMets().getMetsHdr()
-	                		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-		        		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
-		        		updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
-		        		updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
-		        	}
-	        	}
-	    	}
-	    	
-		} catch (AuthorizationDeniedException
-				| DatatypeConfigurationException
-        		| IOException
-        		| IPException
-        		| JAXBException
-        		| GenericException
-                | NotFoundException
-        		| RequestNotValidException
-        		| SAXException e) {
-    	
-			LOG.error("Then moved folder {} in the representation {} METS file within AIP {} - Error: ", fileToMove.getId(), fileToMove.getRepresentationId(), fileToMove.getAipId(), e);
-		}
+    private static RepresentationMets openRepresentationMets(ModelService modelService, String aipId,
+    		String representationId)
+    	throws AuthorizationDeniedException, GenericException, NotFoundException, RequestNotValidException,
+    		IOException, JAXBException, SAXException {
+
+    	AIP aip = modelService.retrieveAIP(aipId);
+    	if (aip.getRepresentations().stream().noneMatch(r -> r.getId().equals(representationId))) {
+    		return null;
+    	}
+    	Path metsPath = OriginalMETSUtils.metsPath(modelService, ModelUtils.getAIPStoragePath(aipId),
+    		Path.of(IPConstants.REPRESENTATIONS_FOLDER).resolve(representationId));
+    	if (!Files.exists(metsPath)) {
+    		return null;
+    	}
+    	return new RepresentationMets(aip, representationId, metsPath,
+    		new MetsWrapper(METSUtils.instantiateMETSFromFile(metsPath), metsPath));
     }
-    
-    private static void moveFileInMETS(
+
+    private static void saveRepresentationMets(RepresentationMets rm, ModelService modelService)
+    	throws AuthorizationDeniedException, DatatypeConfigurationException, GenericException, IOException,
+    		IPException, JAXBException, NotFoundException, RequestNotValidException, SAXException {
+
+    	rm.metsWrapper().getMets().getMetsHdr().setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
+    	writeMETS(rm.metsWrapper().getMets(), rm.metsPath(), false);
+    	updateRepresentationInRootMETS(rm.aip(), rm.representationId(), modelService);
+    	updateLastModDateInParentMETS(rm.aip(), modelService);
+    }
+
+    /**
+     * Moves a file or folder entry. Within one representation METS.xml is
+     * rewritten once; across representations the entry is removed from the
+     * source METS.xml, added to the destination METS.xml and both root entries
+     * are updated. The target division is found or created before anything is
+     * removed; if that is impossible nothing is written.
+     */
+    private static void moveInMETS(
     		org.roda.core.data.v2.ip.File fileToMove,
     		org.roda.core.data.v2.ip.File newFile,
-    		ModelService modelService) {
-    	
-    	try {
-	    	AIP aip = modelService.retrieveAIP(fileToMove.getAipId());
-	    	Optional<Representation> representation = 
-	    			aip.getRepresentations()
-	    			.stream()
-	    			.filter(r -> r.getId().equals(fileToMove.getRepresentationId()))
-	    			.findFirst();
-	    	
-	    	if (representation.isPresent()) {
-	    		StoragePath aipPath = ModelUtils.getAIPStoragePath(fileToMove.getAipId());
-	    		Path representationPath = Path.of(
-	                    IPConstants.REPRESENTATIONS_FOLDER
-	                )
-	    			.resolve(Path.of(representation.get().getId()));
-	    		
-	    		Path metsPath = OriginalMETSUtils.metsPath(modelService, aipPath, representationPath);
-	        	MetsWrapper metsWrapper = new MetsWrapper(
-	                METSUtils.instantiateMETSFromFile(metsPath),
-	                metsPath
-	            );
-	        	
-	        	String oldFilePath = HREF_DATA_PREFIX + constructFilepath(fileToMove);
-	        	String newFilePath = HREF_DATA_PREFIX + constructFilepath(newFile);
-	        	
-	        	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + fileToMove.getRepresentationId() + "/data");
-	        	FileType fileTypeToMove = null;
-	        	for (FileType fileType : dataFileGrp.getFile()) {
-	    			for (FileType.FLocat flocat : fileType.getFLocat()) {
-	    				if (flocat.getHref().equals(HREF_DATA_PREFIX + constructFilepath(fileToMove))) {
-	    					fileTypeToMove = fileType;
-	    				}
-	    			}
-	        	}
-	        	
-	        	DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, fileToMove.getRepresentationId());
-	        	DivAndFptr divAndFptr = findDivAndFptrByPathAndFileId(dataDiv, fileToMove.getPath(), fileTypeToMove);
-	        	if (divAndFptr != null) {
-	        		DivType dt = divAndFptr.getDivType();
-	        		dt.getFptr().remove(divAndFptr.getFptr());
-	        	
-	        		DivType newParentDiv = findDivByPath(dataDiv, newFile.getPath());
-	        		if (newParentDiv != null) {
-	        			newParentDiv.getFptr().add(divAndFptr.getFptr());
-		        	
-	        			renameFlocatByHref(
-	        					metsWrapper, 
-	        					oldFilePath, 
-	        					newFilePath,
-	        					representation.get().getId());
-		        		
-		        		metsWrapper.getMets().getMetsHdr()
-	                		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-		        		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
-		        		updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
-		        		updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
-		        	}
-	        	}
-	    	}
-	    	
-		} catch (AuthorizationDeniedException
-				| DatatypeConfigurationException
-        		| IOException
-        		| IPException
-        		| JAXBException
-        		| GenericException
-                | NotFoundException
-        		| RequestNotValidException
-        		| SAXException e) {
-    	
-			LOG.error("Then moved file {} in the representation {} METS file within AIP {} - Error: ", fileToMove.getId(), fileToMove.getRepresentationId(), fileToMove.getAipId(), e);
-		}
+    		ModelService modelService)
+    	throws AuthorizationDeniedException, DatatypeConfigurationException, GenericException, IOException,
+    		IPException, JAXBException, NotFoundException, RequestNotValidException, SAXException {
+
+    	RepresentationMets source = openRepresentationMets(modelService, fileToMove.getAipId(),
+    		fileToMove.getRepresentationId());
+    	if (source == null) {
+    		LOG.debug("No METS for representation {} of AIP {}, move of {} not recorded",
+    			fileToMove.getRepresentationId(), fileToMove.getAipId(), fileToMove.getId());
+    		return;
+    	}
+    	boolean sameRepresentation = fileToMove.getAipId().equals(newFile.getAipId())
+    		&& fileToMove.getRepresentationId().equals(newFile.getRepresentationId());
+    	RepresentationMets target = sameRepresentation ? source
+    		: openRepresentationMets(modelService, newFile.getAipId(), newFile.getRepresentationId());
+
+    	String oldHref = HREF_DATA_PREFIX + constructFilepath(fileToMove);
+    	String newHref = HREF_DATA_PREFIX + constructFilepath(newFile);
+    	FileGrp sourceFileGrp = source.dataFileGrp();
+    	DivType sourceParentDiv = findDivByPath(source.dataDiv(), fileToMove.getPath());
+    	if (sourceParentDiv == null) {
+    		return;
+    	}
+
+    	if (fileToMove.isDirectory()) {
+    		DivType divToMove = sourceParentDiv.getDiv().stream()
+    			.filter(d -> fileToMove.getId().equals(d.getLABEL()))
+    			.findFirst().orElse(null);
+    		if (divToMove == null) {
+    			return;
+    		}
+    		DivType targetParentDiv = resolveTargetDiv(target, newFile);
+    		if (targetParentDiv == null) {
+    			return;
+    		}
+    		List<FileType> movedFiles = filesReferencedBy(divToMove, sourceFileGrp);
+
+    		sourceParentDiv.getDiv().remove(divToMove);
+    		if (!fileToMove.getId().equals(newFile.getId())) {
+    			divToMove.setLABEL(newFile.getId());
+    		}
+    		targetParentDiv.getDiv().add(divToMove);
+
+    		if (!sameRepresentation) {
+    			sourceFileGrp.getFile().removeAll(movedFiles);
+    			target.dataFileGrp().getFile().addAll(movedFiles);
+    		}
+    		renameFlocatByHref(target.metsWrapper(), oldHref, newHref, target.representationId(), true);
+
+    	} else {
+    		FileType fileTypeToMove = null;
+    		for (FileType fileType : sourceFileGrp.getFile()) {
+    			for (FileType.FLocat flocat : fileType.getFLocat()) {
+    				if (oldHref.equals(flocat.getHref())) {
+    					fileTypeToMove = fileType;
+    				}
+    			}
+    		}
+    		DivAndFptr divAndFptr = findDivAndFptrByPathAndFileId(source.dataDiv(), fileToMove.getPath(), fileTypeToMove);
+    		if (divAndFptr == null) {
+    			return;
+    		}
+    		DivType targetParentDiv = resolveTargetDiv(target, newFile);
+    		if (targetParentDiv == null) {
+    			return;
+    		}
+
+    		divAndFptr.getDivType().getFptr().remove(divAndFptr.getFptr());
+    		targetParentDiv.getFptr().add(divAndFptr.getFptr());
+
+    		if (!sameRepresentation) {
+    			sourceFileGrp.getFile().remove(fileTypeToMove);
+    			target.dataFileGrp().getFile().add(fileTypeToMove);
+    		}
+    		renameFlocatByHref(target.metsWrapper(), oldHref, newHref, target.representationId(), false);
+    	}
+
+    	saveRepresentationMets(source, modelService);
+    	if (!sameRepresentation) {
+    		saveRepresentationMets(target, modelService);
+    	}
     }
-    
-    private static void renameFlocatByHref(MetsWrapper metsWrapper, String oldHref, String newHref, String representationId) {
-    	FileType file = null;
+
+    private static DivType resolveTargetDiv(RepresentationMets target, org.roda.core.data.v2.ip.File newFile) {
+    	DivType targetParentDiv = target == null ? null
+    		: findOrCreateDivByPath(target.dataDiv(), newFile.getPath());
+    	if (targetParentDiv == null) {
+    		LOG.warn("METS needs repair: no target division for {} in representation {} of AIP {}; METS not changed",
+    			newFile.getId(), newFile.getRepresentationId(), newFile.getAipId());
+    	}
+    	return targetParentDiv;
+    }
+
+    private static List<FileType> filesReferencedBy(DivType div, FileGrp fileGrp) {
+    	List<DivType> divs = new ArrayList<>();
+    	divs.add(div);
+    	findSubDiv(div, divs);
+    	List<FileType> files = new ArrayList<>();
+    	for (DivType dt : divs) {
+    		for (Fptr fptr : dt.getFptr()) {
+    			if (fptr.getFILEID() instanceof FileType fileType && fileGrp.getFile().contains(fileType)) {
+    				files.add(fileType);
+    			}
+    		}
+    	}
+    	return files;
+    }
+
+    /**
+     * Files: rewrites only an exact href match. Folders: rewrites the
+     * {@code oldHref + "/"} prefix and keeps the rest of the path, so siblings
+     * such as data/ab/x.txt are untouched when data/a is renamed.
+     */
+    private static void renameFlocatByHref(MetsWrapper metsWrapper, String oldHref, String newHref,
+    		String representationId, boolean isDirectory) {
     	FileGrp dataFileGrp = getFileGrp(metsWrapper, REPRESENTATIONS + "/" + representationId + "/data");
-    	
-    	String oldPath = oldHref.substring(0, oldHref.lastIndexOf("/"));
+    	String oldPrefix = oldHref + "/";
+
     	for (FileType f : dataFileGrp.getFile()) {
-    		for (FileType.FLocat flocat : f.getFLocat() ) {
-    			if (flocat.getHref().startsWith(oldPath)) {
-    				String path = flocat.getHref();
-    				flocat.setHref(path.replaceFirst(oldHref, newHref));
-    				break;
+    		for (FileType.FLocat flocat : f.getFLocat()) {
+    			String href = flocat.getHref();
+    			if (href == null) {
+    				continue;
+    			}
+    			if (!isDirectory && href.equals(oldHref)) {
+    				flocat.setHref(newHref);
+    			} else if (isDirectory && href.startsWith(oldPrefix)) {
+    				flocat.setHref(newHref + "/" + href.substring(oldPrefix.length()));
     			}
     		}
     	}
     }
-    
+
     public static void renameFilesystemObjectInMETS(
     		org.roda.core.data.v2.ip.File fileToRename,
     		org.roda.core.data.v2.ip.File newFile,
@@ -1794,9 +2016,14 @@ public class UpdateOriginalMETS {
         if (!keepOriginalMets) {
             return;
         }
-        
+
     	if (fileToRename.isDirectory()) {
-    		renameFolderInMETS(fileToRename, newFile, modelService);	
+    		METS_LOCK.lock();
+    		try {
+    			renameFolderInMETS(fileToRename, newFile, modelService);
+    		} finally {
+    			METS_LOCK.unlock();
+    		}
     	}
     }
     
@@ -1828,22 +2055,25 @@ public class UpdateOriginalMETS {
 	        	
 	        	String oldFilePath = HREF_DATA_PREFIX + constructFilepath(fileToRename);
 	        	String newFilePath = HREF_DATA_PREFIX + constructFilepath(newFile);
-	        	fileToRename.getPath().add(fileToRename.getId());
+	        	// Copy: the caller's path list is shared with newFile and must stay unchanged
+	        	List<String> folderPath = new ArrayList<>(fileToRename.getPath());
+	        	folderPath.add(fileToRename.getId());
 	        	DivType dataDiv = getStructMapRepresentationDataDiv(metsWrapper, fileToRename.getRepresentationId());
-	        	
-        		DivType divTypeToRename = findDivByPath(dataDiv, fileToRename.getPath());
+
+        		DivType divTypeToRename = findDivByPath(dataDiv, folderPath);
 	        	if (divTypeToRename != null) {
 	        		divTypeToRename.setLABEL(newFile.getId());
-	        		
+
         			renameFlocatByHref(
-        					metsWrapper, 
-        					oldFilePath, 
+        					metsWrapper,
+        					oldFilePath,
         					newFilePath,
-        					representation.get().getId());
+        					representation.get().getId(),
+        					true);
 	        		
 	        		metsWrapper.getMets().getMetsHdr()
                 		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
-	        		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, false);
+	        		writeMETS(metsWrapper.getMets(), metsPath, false);
 	        		updateRepresentationInRootMETS(aip, representation.get().getId(), modelService);
 	        		updateLastModDateInParentMETS(modelService.retrieveAIP(representation.get().getAipId()), modelService);
 	        	}
@@ -1892,7 +2122,7 @@ public class UpdateOriginalMETS {
 		        	metsWrapper.getMets().getMetsHdr()
 		        		.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
 		        	
-					METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+					writeMETS(metsWrapper.getMets(), metsPath, true);
 					
         		} catch (Exception e) {
         			throw new GenericException(e.getMessage(), e);
@@ -1971,15 +2201,14 @@ public class UpdateOriginalMETS {
 		        		if (fileGrp.getUSE() != null
 		        				&& fileGrp.getUSE().equals(REPRESENTATIONS + "/" + representationId)) {
 		        			
+			    			// Read once so checksum and size describe the same content
+			    			byte[] representationMets = Files.readAllBytes(file.toPath());
 			    			FileType fileType = fileGrp.getFile().getFirst();
-			    			fileType.setCHECKSUM(
-			    					DigestUtils.md5Hex(
-			            	                java.nio.file.Files.readAllBytes(file.toPath())
-			            	            ).toUpperCase());
+			    			fileType.setCHECKSUM(DigestUtils.md5Hex(representationMets).toUpperCase());
 			    			fileType.setCHECKSUMTYPE("MD5");
-			    			fileType.setSIZE(FileUtils.sizeOf(file));
+			    			fileType.setSIZE(Long.valueOf(representationMets.length));
 			    			
-				    		METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, true);
+				    		writeMETS(metsWrapper.getMets(), metsPath, true);
 			    			break;
 		        		}
 		        	}
@@ -1993,16 +2222,7 @@ public class UpdateOriginalMETS {
     
     private static void validateRepresentationIdPathComponent(String representationId)
       throws RequestNotValidException {
-      if (representationId == null || representationId.isBlank()) {
-        throw new RequestNotValidException("Invalid representation identifier");
-      }
-
-      if (representationId.contains("/") || representationId.contains("\\") || representationId.contains("..")) {
-        throw new RequestNotValidException("Invalid representation identifier");
-      }
-
-      Path candidate = Path.of(representationId).normalize();
-      if (candidate.isAbsolute() || candidate.getNameCount() != 1) {
+      if (!OriginalMETSUtils.isValidPathSegment(representationId)) {
         throw new RequestNotValidException("Invalid representation identifier");
       }
     }
@@ -2030,26 +2250,13 @@ public class UpdateOriginalMETS {
     }
 	
 	private static <E extends Exception> void executeWithLock(Path metsPath, ThrowingRunnable<E> action) throws E {
-		Path normalizedPath = metsPath.toAbsolutePath().normalize();
-		Lock lock = FILE_LOCKS.get(normalizedPath);
-		lock.lock();
+		METS_LOCK.lock();
 		try {
 			action.run();
-			
-		} finally {
-			lock.unlock();
-		}
-	}
 
-	private static boolean isValidPathSegment(String value) {
-		if (value == null || value.isBlank()) {
-			return false;
+		} finally {
+			METS_LOCK.unlock();
 		}
-		if (value.contains("/") || value.contains("\\") || value.contains("..")) {
-			return false;
-		}
-		Path normalized = Path.of(value).normalize();
-		return !normalized.isAbsolute() && normalized.getNameCount() == 1 && normalized.toString().equals(value);
 	}
 
 	private static Path resolveWithinBase(Path base, String... segments) throws RequestNotValidException {
@@ -2066,15 +2273,21 @@ public class UpdateOriginalMETS {
 	}
 
 	public static void addDescriptiveMetadataToMETS(DescriptiveMetadata descriptiveMetadata, ModelService modelService) {
+		boolean keepOriginalMets = RodaCoreFactory.getProperty(RodaConstants.CORE_PLUGINS_BASE_KEEP_ORIGINAL_METS, false);
+		if (!keepOriginalMets) {
+			return;
+		}
+
+		METS_LOCK.lock();
 		try {
 			String metadataId = descriptiveMetadata.getId();
 			String representationId = descriptiveMetadata.getRepresentationId();
-			if (!isValidPathSegment(metadataId)) {
+			if (!OriginalMETSUtils.isValidPathSegment(metadataId)) {
 				LOG.warn("Invalid descriptive metadata id '{}', skipping METS update for AIP {}", metadataId,
 					descriptiveMetadata.getAipId());
 				return;
 			}
-			if (representationId != null && !isValidPathSegment(representationId)) {
+			if (representationId != null && !OriginalMETSUtils.isValidPathSegment(representationId)) {
 				LOG.warn("Invalid representation id '{}', skipping METS update for AIP {}",
 					representationId, descriptiveMetadata.getAipId());
 				return;
@@ -2142,7 +2355,8 @@ public class UpdateOriginalMETS {
 		        }
 				
 				MdRef mdRef = new MdRef();
-				mdRef.setID(descriptiveMetadata.getId());
+				// Storage ids are not necessarily valid or unique XML IDs; removal matches on href
+				mdRef.setID("uuid-" + UUID.randomUUID().toString());
 				mdRef.setLOCTYPE("URL");
 				mdRef.setType("simple");
 				mdRef.setMDTYPEVERSION(descriptiveMetadata.getVersion());
@@ -2157,15 +2371,18 @@ public class UpdateOriginalMETS {
 				mdSecType.setMdRef(mdRef);
 				
 		        metsWrapper.getMets().getDmdSec().add(mdSecType);
-		        
+
 		        metsWrapper.getMets().getMetsHdr()
         			.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
+		        // Write R/METS.xml first, then refresh its root entry and propagate the timestamp
+		        writeMETS(metsWrapper.getMets(), metsPath, isRoot);
 		        if (!isRoot) {
-		        	updateLastModDateInParentMETS(modelService.retrieveAIP(descriptiveMetadata.getAipId()), modelService);
+		        	AIP aip = modelService.retrieveAIP(descriptiveMetadata.getAipId());
+		        	updateRepresentationInRootMETS(aip, representationId, modelService);
+		        	updateLastModDateInParentMETS(aip, modelService);
 		        }
-		        METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, isRoot);	
 			}
-		
+
 		} catch (AuthorizationDeniedException
 				| DatatypeConfigurationException
 				| IOException
@@ -2177,14 +2394,22 @@ public class UpdateOriginalMETS {
 				| SAXException e) {
 			
 			LOG.error("Then added metadata description {} to the AIP {} - Error: ", descriptiveMetadata.getId(), descriptiveMetadata.getAipId(), e);
+		} finally {
+			METS_LOCK.unlock();
 		}
-		
+
 	}
 	
 	public static void removeDescriptiveMetadataFromMETS(DescriptiveMetadata descriptiveMetadata, ModelService modelService) {
+		boolean keepOriginalMets = RodaCoreFactory.getProperty(RodaConstants.CORE_PLUGINS_BASE_KEEP_ORIGINAL_METS, false);
+		if (!keepOriginalMets) {
+			return;
+		}
+
+		METS_LOCK.lock();
 		try {
 			String representationId = descriptiveMetadata.getRepresentationId();
-			if (representationId != null && !isValidPathSegment(representationId)) {
+			if (representationId != null && !OriginalMETSUtils.isValidPathSegment(representationId)) {
 				LOG.warn("Invalid representation id '{}', skipping METS update for AIP {}",
 					representationId, descriptiveMetadata.getAipId());
 				return;
@@ -2212,28 +2437,38 @@ public class UpdateOriginalMETS {
 	            isRoot = false;
 			}
 			
+			if (!Files.exists(metsPath)) {
+				LOG.debug("No METS for AIP {}, nothing to remove for metadata description {}",
+					descriptiveMetadata.getAipId(), descriptiveMetadata.getId());
+				return;
+			}
 			MetsWrapper metsWrapper = new MetsWrapper(
 	                METSUtils.instantiateMETSFromFile(metsPath),
 	                metsPath);
-			
+
+			// Identify the reference by the normalised href of the metadata file, not by XML ID
+			String metadataHref = normalizeHref(IPConstants.DESCRIPTIVE_FOLDER + descriptiveMetadata.getId());
 			MdSecType mdSecType = null;
 			for (MdSecType mst : metsWrapper.getMets().getDmdSec()) {
-				if (mst.getMdRef().getID().equals(descriptiveMetadata.getId())) {
+				if (mst.getMdRef() != null && metadataHref.equals(normalizeHref(mst.getMdRef().getHref()))) {
 					mdSecType = mst;
 				}
 			}
-			
+
 			if (mdSecType != null) {
 				metsWrapper.getMets().getDmdSec().remove(mdSecType);
-				
+
 				metsWrapper.getMets().getMetsHdr()
     				.setLASTMODDATE(OriginalMETSUtils.currentDateAndTime());
+				// Write R/METS.xml first, then refresh its root entry and propagate the timestamp
+				writeMETS(metsWrapper.getMets(), metsPath, isRoot);
 		        if (!isRoot) {
-		        	updateLastModDateInParentMETS(modelService.retrieveAIP(descriptiveMetadata.getAipId()), modelService);
+		        	AIP aip = modelService.retrieveAIP(descriptiveMetadata.getAipId());
+		        	updateRepresentationInRootMETS(aip, representationId, modelService);
+		        	updateLastModDateInParentMETS(aip, modelService);
 		        }
-				METSUtils.marshallMETS(metsWrapper.getMets(), metsPath, isRoot);
 			}
-			
+
 		} catch (AuthorizationDeniedException
 				| DatatypeConfigurationException
 				| IOException
@@ -2245,6 +2480,15 @@ public class UpdateOriginalMETS {
 				| SAXException e) {
 			
 			LOG.error("Then removed metadata description {} from the AIP {} - Error: ", descriptiveMetadata.getId(), descriptiveMetadata.getAipId(), e);
+		} finally {
+			METS_LOCK.unlock();
 		}
+	}
+
+	private static String normalizeHref(String href) {
+		if (href == null) {
+			return "";
+		}
+		return Paths.get(href.replace('\\', '/')).normalize().toString().replace('\\', '/');
 	}
 }
