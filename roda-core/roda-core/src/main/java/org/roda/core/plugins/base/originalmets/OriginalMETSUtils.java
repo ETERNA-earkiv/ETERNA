@@ -36,8 +36,8 @@ public class OriginalMETSUtils {
 	public static Path metsPath(ModelService modelService, StoragePath aipPath)
 			throws AuthorizationDeniedException, GenericException, NotFoundException, RequestNotValidException {
 
-		Path metsPath = modelService.getStorage().getDirectAccess(aipPath).getPath().resolve(Path.of(IPConstants.METS_FILE));
-		return metsPath;
+		Path aipDirectory = aipDirectory(modelService, aipPath);
+		return withinAipDirectory(aipDirectory, aipDirectory.resolve(IPConstants.METS_FILE));
 	}
 
 	public static Path metsPath(ModelService modelService, StoragePath aipPath, Path representationPath)
@@ -48,7 +48,24 @@ public class OriginalMETSUtils {
 			throw new RequestNotValidException("Invalid representation path: " + representationPath);
 		}
 
-		Path metsPath = modelService.getStorage().getDirectAccess(aipPath).getPath().resolve(representationPath).resolve(Path.of(IPConstants.METS_FILE));
+		Path aipDirectory = aipDirectory(modelService, aipPath);
+		return withinAipDirectory(aipDirectory, aipDirectory.resolve(representationPath).resolve(IPConstants.METS_FILE));
+	}
+
+	private static Path aipDirectory(ModelService modelService, StoragePath aipPath)
+			throws AuthorizationDeniedException, GenericException, NotFoundException, RequestNotValidException {
+		return modelService.getStorage().getDirectAccess(aipPath).getPath().toAbsolutePath().normalize();
+	}
+
+	/**
+	 * Normalises the METS path and rejects anything outside the AIP directory
+	 * (path traversal guard for ids that come from requests).
+	 */
+	private static Path withinAipDirectory(Path aipDirectory, Path candidate) throws RequestNotValidException {
+		Path metsPath = candidate.normalize();
+		if (!metsPath.startsWith(aipDirectory)) {
+			throw new RequestNotValidException("METS path is outside the AIP directory");
+		}
 		return metsPath;
 	}
 
