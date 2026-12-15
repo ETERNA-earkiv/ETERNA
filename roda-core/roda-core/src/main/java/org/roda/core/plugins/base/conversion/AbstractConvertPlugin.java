@@ -863,8 +863,14 @@ public abstract class AbstractConvertPlugin<T extends IsRODAObject> extends Abst
                       directAccess.getPath().toFile().length(), payload, notify);
                   newDIPFiles.add(f);
                 } else {
+                  // METS update must target the same object deleted from storage; skip it if absent
+                  StoragePath targetFilePath = ModelUtils.getFileStoragePath(file1.getAipId(), newRepresentationID,
+                      file1.getPath(), file1.getId());
+                  File targetFile = storage.exists(targetFilePath)
+                      ? new File(file1.getId(), file1.getAipId(), newRepresentationID, file1.getPath(), false)
+                      : null;
                   model.deleteFile(file1.getAipId(), newRepresentationID, file1.getPath(), file1.getId(),
-                      cachedJob.getUsername(), notify);
+                      cachedJob.getUsername(), notify, targetFile);
                   File f = model.createFile(file1.getAipId(), newRepresentationID, file1.getPath(), newFileId, payload,
                       cachedJob.getUsername(), notify);
                   newFiles.add(f);
