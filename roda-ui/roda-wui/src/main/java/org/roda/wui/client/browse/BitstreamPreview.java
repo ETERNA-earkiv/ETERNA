@@ -367,8 +367,13 @@ public class BitstreamPreview<T extends IsIndexed> extends Composite {
   }
 
   private void htmlPreview() {
+    // A frame sends no Range header, so without inline the file is downloaded
+    String uri = bitstreamDownloadUri.asString();
+    String separator = uri.contains(RodaConstants.API_QUERY_START) ? RodaConstants.API_QUERY_SEP
+      : RodaConstants.API_QUERY_START;
     Frame frame = new Frame();
-    frame.setUrl(bitstreamDownloadUri);
+    frame.setUrl(
+      uri + separator + RodaConstants.API_QUERY_PARAM_INLINE + RodaConstants.API_QUERY_ASSIGN_SYMBOL + "true");
     panel.add(frame);
     frame.setStyleName("viewRepresentationHtmlFilePreview");
   }

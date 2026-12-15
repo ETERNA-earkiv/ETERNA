@@ -271,6 +271,7 @@ public class FilesController implements FileRestService, Exportable {
     @ApiResponse(responseCode = "404", description = "Not found", content = @Content(schema = @Schema(implementation = ErrorResponseMessage.class)))})
   public ResponseEntity<StreamingResponseBody> previewBinary(
     @Parameter(description = "The UUID of the existing file", required = true) @PathVariable(name = "uuid") String fileUUID,
+    @Parameter(description = "Serve the file inline (sandboxed) instead of as an attachment") @RequestParam(name = RodaConstants.API_QUERY_PARAM_INLINE, required = false, defaultValue = "false") boolean inline,
     @RequestHeader HttpHeaders headers) {
     return requestHandler.processRequest(new RequestHandler.RequestProcessor<ResponseEntity<StreamingResponseBody>>() {
       @Override
@@ -284,7 +285,7 @@ public class FilesController implements FileRestService, Exportable {
         controllerAssistant.checkObjectPermissions(requestContext.getUser(), file);
 
         RangeConsumesOutputStream stream = filesService.retrieveAIPRepresentationRangeStream(requestContext, file);
-        return ApiUtils.rangeResponse(headers, stream);
+        return ApiUtils.rangeResponse(headers, stream, inline);
       }
     });
   }
