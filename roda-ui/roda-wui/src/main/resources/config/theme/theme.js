@@ -132,10 +132,21 @@ document.addEventListener('DOMContentLoaded', () => {
         let searchAllowed = false;
 
         function removeSearch() {
-            const box = document.getElementById(inputId);
-            if (box && box.parentElement) box.parentElement.remove();
+            if (inp && inp.parentElement) inp.parentElement.remove();
             if (results) results.remove();
         }
+
+        // Keep the search controls disabled while the role check is pending,
+        // so a search cannot be submitted and silently dropped.
+        function setSearchEnabled(enabled) {
+            if (inp) {
+                inp.disabled = !enabled;
+                inp.placeholder = enabled ? (inp.dataset.placeholder || '') : (isSv ? 'Laddar\u2026' : 'Loading\u2026');
+            }
+            if (btn) btn.disabled = !enabled;
+        }
+        if (inp) inp.dataset.placeholder = inp.placeholder || '';
+        setSearchEnabled(false);
 
         fetch('api/v2/members/users/authenticated', { credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : null)
@@ -145,7 +156,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     label.textContent = timeGreeting(isSv) + ', ' + firstName;
                 }
                 searchAllowed = !!(u && Array.isArray(u.allRoles) && u.allRoles.includes('search.global'));
-                if (!searchAllowed) removeSearch();
+                if (searchAllowed) setSearchEnabled(true);
+                else removeSearch();
             })
             .catch(removeSearch);
 
