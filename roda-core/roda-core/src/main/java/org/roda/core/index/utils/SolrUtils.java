@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.stream.Collectors;
 
@@ -108,6 +109,7 @@ import org.roda.core.data.v2.index.filter.Filter;
 import org.roda.core.data.v2.index.filter.FilterParameter;
 import org.roda.core.data.v2.index.filter.FiltersParameters;
 import org.roda.core.data.v2.index.filter.LongRangeFilterParameter;
+import org.roda.core.data.v2.index.filter.NotOneOfManyFilterParameter;
 import org.roda.core.data.v2.index.filter.NotSimpleFilterParameter;
 import org.roda.core.data.v2.index.filter.OneOfManyFilterParameter;
 import org.roda.core.data.v2.index.filter.OrFiltersParameters;
@@ -999,6 +1001,9 @@ public class SolrUtils {
     return doc;
   }
 
+  private static final Pattern SAFE_TERMS_FIELD = Pattern.compile("[A-Za-z0-9_.]+");
+  private static final Pattern SAFE_TERMS_VALUE = Pattern.compile("[A-Za-z0-9_.:-]+");
+
   /*
    * Roda Filter > Apache Solr query
    * ____________________________________________________________________________________________________________________
@@ -1025,6 +1030,9 @@ public class SolrUtils {
       appendExactMatch(ret, simplePar.getName(), simplePar.getValue(), true, prefixWithANDOperatorIfBuilderNotEmpty);
     } else if (parameter instanceof OneOfManyFilterParameter param) {
       appendValuesUsingOROperator(ret, param.getName(), param.getValues(), prefixWithANDOperatorIfBuilderNotEmpty);
+    } else if (parameter instanceof NotOneOfManyFilterParameter param) {
+      appendNotOneOfManyUsingTermsQuery(ret, param.getName(), param.getValues(),
+        prefixWithANDOperatorIfBuilderNotEmpty);
     } else if (parameter instanceof BasicSearchFilterParameter param) {
       appendBasicSearch(ret, param.getName(), param.getValue(), "AND", prefixWithANDOperatorIfBuilderNotEmpty);
     } else if (parameter instanceof EmptyKeyFilterParameter param) {
@@ -1288,6 +1296,29 @@ public class SolrUtils {
       ret = returnAsteriskOnNull ? "*" : null;
     }
     return ret;
+  }
+
+  /**
+   * Utesluter alla värden med en terms-fråga, som inte räknas mot Solrs gräns för
+   * boolean clauses. Fältnamn och värden bäddas in i frågesträngen, där även
+   * behörighetsfiltret ligger, så de valideras strikt i stället för att escapas.
+   */
+  private static void appendNotOneOfManyUsingTermsQuery(StringBuilder ret, String key, List<String> values,
+    boolean prefixWithANDOperatorIfBuilderNotEmpty) throws RequestNotValidException {
+    if (values == null || values.isEmpty()) {
+      return;
+    }
+    if (key == null || !SAFE_TERMS_FIELD.matcher(key).matches()) {
+      throw new RequestNotValidException("Invalid field name for NotOneOfManyFilterParameter: " + key);
+    }
+    for (String value : values) {
+      if (value == null || !SAFE_TERMS_VALUE.matcher(value).matches()) {
+        throw new RequestNotValidException("Invalid value for NotOneOfManyFilterParameter: " + value);
+      }
+    }
+    appendANDOperator(ret, prefixWithANDOperatorIfBuilderNotEmpty);
+    ret.append("(*:* -_query_:\"{!terms f=").append(key).append("}").append(String.join(",", values))
+      .append("\")");
   }
 
   private static void appendNotExactMatch(StringBuilder ret, String key, String value, boolean appendDoubleQuotes,

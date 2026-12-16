@@ -127,6 +127,27 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        // Inline search mirrors the #search page, which requires the UI role
+        // search.global (ui.menu.search.role). Blocked until the role is confirmed.
+        let searchAllowed = false;
+
+        function removeSearch() {
+            if (inp && inp.parentElement) inp.parentElement.remove();
+            if (results) results.remove();
+        }
+
+        // Keep the search controls disabled while the role check is pending,
+        // so a search cannot be submitted and silently dropped.
+        function setSearchEnabled(enabled) {
+            if (inp) {
+                inp.disabled = !enabled;
+                inp.placeholder = enabled ? (inp.dataset.placeholder || '') : (isSv ? 'Laddar\u2026' : 'Loading\u2026');
+            }
+            if (btn) btn.disabled = !enabled;
+        }
+        if (inp) inp.dataset.placeholder = inp.placeholder || '';
+        setSearchEnabled(false);
+
         fetch('api/v2/members/users/authenticated', { credentials: 'same-origin' })
             .then(r => r.ok ? r.json() : null)
             .then(u => {
@@ -134,14 +155,17 @@ document.addEventListener('DOMContentLoaded', () => {
                     const firstName = u.fullName.split(' ')[0];
                     label.textContent = timeGreeting(isSv) + ', ' + firstName;
                 }
+                searchAllowed = !!(u && Array.isArray(u.allRoles) && u.allRoles.includes('search.global'));
+                if (searchAllowed) setSearchEnabled(true);
+                else removeSearch();
             })
-            .catch(() => {});
+            .catch(removeSearch);
 
         if (!btn || !inp) return;
 
         // --- Inline search ---
         function doSearch(q) {
-            if (!results) return;
+            if (!results || !searchAllowed) return;
             if (!q) {
                 results.innerHTML = '';
                 results.classList.remove('is-open');
