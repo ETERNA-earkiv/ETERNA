@@ -180,6 +180,10 @@ public class BulkEditMetadataDialog {
       .aipResource(
         s -> s.retrieveConfiguredMetadataFields(metadataType, LocaleInfo.getCurrentLocale().getLocaleName()))
       .whenComplete((supportedMetadata, throwable) -> {
+        if (!metadataType.equals(typeList.getSelectedValue())) {
+          // Svaret gäller en metadatatyp som inte längre är vald
+          return;
+        }
         if (throwable != null) {
           AsyncCallbackUtils.defaultFailureTreatment(throwable);
         } else {
@@ -228,6 +232,9 @@ public class BulkEditMetadataDialog {
       return;
     }
 
+    // Lås valen som visas i bekräftelsen, så att jobbet använder exakt dem
+    String metadataType = typeList.getSelectedValue();
+    String fieldName = currentField.getId();
     String mode = modeList.getSelectedValue();
     String expected = expectedValueBox.getValue();
     String condition = MODE_OVERWRITE.equals(mode) && expected != null && !expected.trim().isEmpty() ? expected.trim()
@@ -244,19 +251,19 @@ public class BulkEditMetadataDialog {
       messages.bulkEditMetadataStartButton(), new AsyncCallback<Boolean>() {
         @Override
         public void onFailure(Throwable caught) {
-          // inget att göra
+          AsyncCallbackUtils.defaultFailureTreatment(caught);
         }
 
         @Override
         public void onSuccess(Boolean confirmed) {
           if (Boolean.TRUE.equals(confirmed)) {
-            submitJob(newValue.trim(), mode, condition);
+            submitJob(metadataType, fieldName, newValue.trim(), mode, condition);
           }
         }
       });
   }
 
-  private void submitJob(String newValue, String mode, String condition) {
+  private void submitJob(String metadataType, String fieldName, String newValue, String mode, String condition) {
     if (jobInProgress) {
       return;
     }
@@ -265,8 +272,8 @@ public class BulkEditMetadataDialog {
 
     BulkUpdateDescriptiveMetadataRequest request = new BulkUpdateDescriptiveMetadataRequest();
     request.setItems(SelectedItemsUtils.convertToRESTRequest(selected));
-    request.setMetadataType(typeList.getSelectedValue());
-    request.setFieldName(currentField.getId());
+    request.setMetadataType(metadataType);
+    request.setFieldName(fieldName);
     request.setNewValue(newValue);
     request.setMode(mode);
     if (condition != null) {
