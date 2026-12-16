@@ -18,7 +18,7 @@ import java.util.function.Predicate;
 import org.roda.core.data.common.RodaConstants;
 import org.roda.core.data.v2.index.IndexResult;
 import org.roda.core.data.v2.index.filter.Filter;
-import org.roda.core.data.v2.index.filter.NotSimpleFilterParameter;
+import org.roda.core.data.v2.index.filter.NotOneOfManyFilterParameter;
 import org.roda.core.data.v2.index.sublist.Sublist;
 import org.roda.core.data.v2.ip.IndexedAIP;
 
@@ -30,9 +30,6 @@ import org.roda.core.data.v2.ip.IndexedAIP;
  * gränsen i stället de behållna posterna.
  */
 public final class PagedAipFinder {
-
-  /** Högsta antal noder att utesluta i en fråga; marginal under Solrs gräns på 1024 boolean clauses. */
-  public static final int MAX_EXCLUDED_IDS = 500;
 
   private PagedAipFinder() {
     // utility class
@@ -58,21 +55,15 @@ public final class PagedAipFinder {
   }
 
   /**
-   * Utesluter ättlingar till {@code ids} redan i frågan, om de är högst {@link #MAX_EXCLUDED_IDS}.
-   * Ättlingar till redan visade noder nås via dem och ska inte hämtas; att kasta dem först i klienten
-   * kan kräva att stora delar av arkivet läses in. Anroparen ska ändå behålla sitt klientfilter, som
-   * gäller när filtret inte kunde läggas till.
-   *
-   * @return om filtret lades till
+   * Utesluter ättlingar till {@code ids} redan i frågan. Ättlingar till redan visade noder nås via
+   * dem och ska inte hämtas; att kasta dem först i klienten kan kräva att stora delar av arkivet läses
+   * in. Filtret blir en terms-fråga i Solr och klarar därför tusentals ID:n. Anroparens klientfilter
+   * behövs ändå för träffar under direktbarn som användaren inte har behörighet till.
    */
-  public static boolean excludeDescendantsOf(Filter filter, Collection<String> ids) {
-    if (ids.size() > MAX_EXCLUDED_IDS) {
-      return false;
+  public static void excludeDescendantsOf(Filter filter, Collection<String> ids) {
+    if (!ids.isEmpty()) {
+      filter.add(new NotOneOfManyFilterParameter(RodaConstants.AIP_ANCESTORS, new ArrayList<>(ids)));
     }
-    for (String id : ids) {
-      filter.add(new NotSimpleFilterParameter(RodaConstants.AIP_ANCESTORS, id));
-    }
-    return true;
   }
 
   /**

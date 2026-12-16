@@ -17,7 +17,7 @@ import java.util.function.Function;
 import org.roda.core.data.common.RodaConstants;
 import org.roda.core.data.v2.index.IndexResult;
 import org.roda.core.data.v2.index.filter.Filter;
-import org.roda.core.data.v2.index.filter.NotSimpleFilterParameter;
+import org.roda.core.data.v2.index.filter.NotOneOfManyFilterParameter;
 import org.roda.core.data.v2.index.sublist.Sublist;
 import org.roda.core.data.v2.ip.IndexedAIP;
 import org.testng.Assert;
@@ -126,27 +126,27 @@ public class PagedAipFinderTest {
   }
 
   @Test
-  public void excludesDescendantsOfFewShownNodesInTheQuery() {
-    Filter filter = new Filter();
-
-    boolean applied = PagedAipFinder.excludeDescendantsOf(filter, List.of("a", "b"));
-
-    Assert.assertTrue(applied);
-    Assert.assertEquals(filter.getParameters().size(), 2);
-    NotSimpleFilterParameter first = (NotSimpleFilterParameter) filter.getParameters().get(0);
-    Assert.assertEquals(first.getName(), RodaConstants.AIP_ANCESTORS);
-    Assert.assertEquals(first.getValue(), "a");
-  }
-
-  @Test
-  public void leavesTheQueryAloneWhenTooManyNodesAreShown() {
+  public void excludesDescendantsOfAllShownNodesWithOneParameterEvenBeyondSolrClauseLimit() {
     Filter filter = new Filter();
     List<String> ids = new ArrayList<>();
-    for (int i = 0; i <= PagedAipFinder.MAX_EXCLUDED_IDS; i++) {
+    for (int i = 0; i < 5000; i++) {
       ids.add("id-" + i);
     }
 
-    Assert.assertFalse(PagedAipFinder.excludeDescendantsOf(filter, ids));
+    PagedAipFinder.excludeDescendantsOf(filter, ids);
+
+    Assert.assertEquals(filter.getParameters().size(), 1);
+    NotOneOfManyFilterParameter exclusion = (NotOneOfManyFilterParameter) filter.getParameters().get(0);
+    Assert.assertEquals(exclusion.getName(), RodaConstants.AIP_ANCESTORS);
+    Assert.assertEquals(exclusion.getValues(), ids);
+  }
+
+  @Test
+  public void addsNoExclusionWhenNothingIsShown() {
+    Filter filter = new Filter();
+
+    PagedAipFinder.excludeDescendantsOf(filter, List.of());
+
     Assert.assertTrue(filter.getParameters().isEmpty());
   }
 

@@ -411,6 +411,8 @@ public class CatalogTreeNode extends Composite {
   private void buildGhostChildrenFromDescendants(List<IndexedAIP> descendants,
       Map<String, IndexedAIP> resolvedAncestors, boolean supplementary, boolean truncated, int generation) {
     if (generation != loadGeneration) return;
+    // Kompletteringen får inte fälla ut en nod som användaren fällt ihop under tiden
+    boolean keepCollapsed = supplementary && !expanded;
     Map<String, CatalogTreeNode> localNodeMap = new LinkedHashMap<>();
     List<CatalogTreeNode> directChildren = new ArrayList<>();
     for (IndexedAIP desc : descendants) {
@@ -422,6 +424,9 @@ public class CatalogTreeNode extends Composite {
     }
     for (CatalogTreeNode child : directChildren) {
       addPrebuiltChild(child);
+    }
+    if (keepCollapsed && !directChildren.isEmpty()) {
+      collapse();
     }
     if (truncated) {
       collapseIncompleteBranches(localNodeMap.values());
