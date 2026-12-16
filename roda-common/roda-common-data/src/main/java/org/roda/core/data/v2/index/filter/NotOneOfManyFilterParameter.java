@@ -8,6 +8,7 @@
 package org.roda.core.data.v2.index.filter;
 
 import java.io.Serial;
+import java.util.ArrayList;
 import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonTypeName;
@@ -33,10 +34,24 @@ public class NotOneOfManyFilterParameter extends FilterParameter {
     // do nothing
   }
 
+  /**
+   * Constructs a {@link NotOneOfManyFilterParameter} cloning an existing one.
+   *
+   * @param other
+   *          the {@link NotOneOfManyFilterParameter} to clone.
+   */
   public NotOneOfManyFilterParameter(NotOneOfManyFilterParameter other) {
     this(other.getName(), other.getValues());
   }
 
+  /**
+   * Constructs a {@link NotOneOfManyFilterParameter} from a list of values.
+   *
+   * @param name
+   *          the name of the attribute.
+   * @param values
+   *          the values to exclude; copied.
+   */
   public NotOneOfManyFilterParameter(String name, List<String> values) {
     setName(name);
     setValues(values);
@@ -73,11 +88,18 @@ public class NotOneOfManyFilterParameter extends FilterParameter {
     return values.equals(other.values);
   }
 
+  /**
+   * @return a copy of the values to exclude, or {@code null} if not set.
+   */
   public List<String> getValues() {
-    return values;
+    return values == null ? null : new ArrayList<>(values);
   }
 
+  /**
+   * @param values
+   *          the values to exclude; copied, {@code null} clears them.
+   */
   public void setValues(List<String> values) {
-    this.values = values;
+    this.values = values == null ? null : new ArrayList<>(values);
   }
 }
