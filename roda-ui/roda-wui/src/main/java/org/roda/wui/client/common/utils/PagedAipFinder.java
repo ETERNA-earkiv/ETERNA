@@ -8,13 +8,17 @@
 package org.roda.wui.client.common.utils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
+import org.roda.core.data.common.RodaConstants;
 import org.roda.core.data.v2.index.IndexResult;
+import org.roda.core.data.v2.index.filter.Filter;
+import org.roda.core.data.v2.index.filter.NotSimpleFilterParameter;
 import org.roda.core.data.v2.index.sublist.Sublist;
 import org.roda.core.data.v2.ip.IndexedAIP;
 
@@ -26,6 +30,9 @@ import org.roda.core.data.v2.ip.IndexedAIP;
  * gränsen i stället de behållna posterna.
  */
 public final class PagedAipFinder {
+
+  /** Högsta antal noder att utesluta i en fråga; marginal under Solrs gräns på 1024 boolean clauses. */
+  public static final int MAX_EXCLUDED_IDS = 500;
 
   private PagedAipFinder() {
     // utility class
@@ -48,6 +55,24 @@ public final class PagedAipFinder {
     public boolean isTruncated() {
       return truncated;
     }
+  }
+
+  /**
+   * Utesluter ättlingar till {@code ids} redan i frågan, om de är högst {@link #MAX_EXCLUDED_IDS}.
+   * Ättlingar till redan visade noder nås via dem och ska inte hämtas; att kasta dem först i klienten
+   * kan kräva att stora delar av arkivet läses in. Anroparen ska ändå behålla sitt klientfilter, som
+   * gäller när filtret inte kunde läggas till.
+   *
+   * @return om filtret lades till
+   */
+  public static boolean excludeDescendantsOf(Filter filter, Collection<String> ids) {
+    if (ids.size() > MAX_EXCLUDED_IDS) {
+      return false;
+    }
+    for (String id : ids) {
+      filter.add(new NotSimpleFilterParameter(RodaConstants.AIP_ANCESTORS, id));
+    }
+    return true;
   }
 
   /**
@@ -78,23 +103,28 @@ public final class PagedAipFinder {
         done.completeExceptionally(error);
         return;
       }
-      List<IndexedAIP> page = result.getResults();
-      for (IndexedAIP aip : page) {
-        if (keep.test(aip)) {
-          kept.add(aip);
-          if (kept.size() >= limit) {
-            done.complete(new Result(kept, true));
-            return;
+      try {
+        List<IndexedAIP> page = result.getResults();
+        for (IndexedAIP aip : page) {
+          if (keep.test(aip)) {
+            kept.add(aip);
+            if (kept.size() >= limit) {
+              done.complete(new Result(kept, true));
+              return;
+            }
           }
         }
-      }
-      int next = offset + page.size();
-      if (page.isEmpty() || next >= result.getTotalCount()) {
-        done.complete(new Result(kept, false));
-      } else if (next >= maxScanned) {
-        done.complete(new Result(kept, true));
-      } else {
-        fetchPage(finder, next, pageSize, keep, limit, maxScanned, kept, done);
+        int next = offset + page.size();
+        if (page.isEmpty() || next >= result.getTotalCount()) {
+          done.complete(new Result(kept, false));
+        } else if (next >= maxScanned) {
+          done.complete(new Result(kept, true));
+        } else {
+          fetchPage(finder, next, pageSize, keep, limit, maxScanned, kept, done);
+        }
+      } catch (RuntimeException e) {
+        // Annars slutförs aldrig anroparens framtid och trädet fastnar i laddningsläge
+        done.completeExceptionally(e);
       }
     });
   }

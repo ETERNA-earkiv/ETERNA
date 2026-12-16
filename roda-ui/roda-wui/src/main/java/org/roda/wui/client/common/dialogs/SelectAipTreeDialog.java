@@ -283,7 +283,8 @@ public class SelectAipTreeDialog extends DialogBox
    * noder som redan visas på den nivån. Anropar alltid {@code onResult}; vid fel med en tom lista.
    * <p>
    * Om en nod går att nå beror på alla kandidater, så de hämtas sidvis i sin helhet innan något
-   * beräknas; en gräns på frågan kunde annars tränga ut tillåtna noder under dolda nivåer. Beräkningen
+   * beräknas. Ättlingar till {@code shownIds} utesluts i frågan, så att den normalt bara returnerar
+   * kandidater bakom dolda eller otillgängliga nivåer; en gräns på frågan kunde annars tränga ut tillåtna noder under dolda nivåer. Beräkningen
    * görs medvetet här i presentationslagret: den följer bara av {@code ui.tree.levels}, en
    * gränssnittsinställning, och påverkar inte vilka poster användaren får läsa (det styrs av READ i
    * API-lagret).
@@ -293,6 +294,9 @@ public class SelectAipTreeDialog extends DialogBox
     Filter filter = ancestorId == null ? buildTreeFilter(baseFilter)
       : buildTreeFilter(baseFilter, new SimpleFilterParameter(RodaConstants.AIP_ANCESTORS, ancestorId),
         new NotSimpleFilterParameter(RodaConstants.AIP_PARENT_ID, ancestorId));
+    // Ättlingar till visade noder nås via dem och kan inte vara föräldralösa; deras ättlingar
+    // utesluts också, så att uteslutningen inte ändrar resultatet.
+    PagedAipFinder.excludeDescendantsOf(filter, shownIds);
     Services service = new Services(messages.catalogTreeReasonListChildren(), "get");
     PagedAipFinder.collect(sublist -> {
       FindRequest findRequest = new FindRequest.FindRequestBuilder(filter, justActive)

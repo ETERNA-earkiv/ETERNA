@@ -8,6 +8,7 @@
 package org.roda.wui.client.browse;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -215,6 +216,12 @@ public class CatalogTreeNode extends Composite {
     if (onComplete != null) pendingOnComplete.add(onComplete);
     if (!loading) {
       loadChildren();
+    } else if (!childNodes.isEmpty()) {
+      // Direktbarnen är redan ritade medan kompletteringen pågår; visa dem igen om noden
+      // fällts ihop under tiden.
+      childrenPanel.setVisible(true);
+      expanded = true;
+      toggleHtml.setHTML(ICON_TOGGLE_EXPANDED);
     }
   }
 
@@ -287,6 +294,7 @@ public class CatalogTreeNode extends Composite {
     Filter filter = new Filter(new SimpleFilterParameter(RodaConstants.AIP_ANCESTORS, aipId));
     if (supplementary) {
       filter.add(new NotSimpleFilterParameter(RodaConstants.AIP_PARENT_ID, aipId));
+      PagedAipFinder.excludeDescendantsOf(filter, childNodes.keySet());
     }
     final Filter treeFilter = TreeLevelFilter.apply(filter);
     final Services service = new Services(messages.catalogTreeReasonListChildren(), "get");
@@ -318,6 +326,7 @@ public class CatalogTreeNode extends Composite {
         if (found.isTruncated()) {
           LOGGER.warn("Descendant lookup for AIP " + aipId + " capped; tree may be incomplete");
         }
+        final boolean truncated = found.isTruncated();
         final List<IndexedAIP> descendants = new ArrayList<>(found.getAips());
         if (descendants.isEmpty()) {
           if (!supplementary) {
@@ -346,7 +355,7 @@ public class CatalogTreeNode extends Composite {
         }
 
         if (ancestorIdsToResolve.isEmpty()) {
-          buildGhostChildrenFromDescendants(descendants, resolvedAncestors, supplementary, generation);
+          buildGhostChildrenFromDescendants(descendants, resolvedAncestors, supplementary, truncated, generation);
           return;
         }
 
@@ -381,7 +390,7 @@ public class CatalogTreeNode extends Composite {
             return;
           }
           resolvedAncestors.putAll(resolvedBatch);
-          buildGhostChildrenFromDescendants(descendants, resolvedAncestors, supplementary, generation);
+          buildGhostChildrenFromDescendants(descendants, resolvedAncestors, supplementary, truncated, generation);
         });
       });
   }
@@ -400,7 +409,7 @@ public class CatalogTreeNode extends Composite {
   }
 
   private void buildGhostChildrenFromDescendants(List<IndexedAIP> descendants,
-      Map<String, IndexedAIP> resolvedAncestors, boolean supplementary, int generation) {
+      Map<String, IndexedAIP> resolvedAncestors, boolean supplementary, boolean truncated, int generation) {
     if (generation != loadGeneration) return;
     Map<String, CatalogTreeNode> localNodeMap = new LinkedHashMap<>();
     List<CatalogTreeNode> directChildren = new ArrayList<>();
@@ -413,6 +422,9 @@ public class CatalogTreeNode extends Composite {
     }
     for (CatalogTreeNode child : directChildren) {
       addPrebuiltChild(child);
+    }
+    if (truncated) {
+      collapseIncompleteBranches(localNodeMap.values());
     }
     if (directChildren.isEmpty() && !supplementary) {
       markAsLeaf();
@@ -470,6 +482,19 @@ public class CatalogTreeNode extends Composite {
       localNodeMap.put(targetAip.getId(), targetNode);
       if (parent == null) directChildren.add(targetNode);
       else parent.addPrebuiltChild(targetNode);
+    }
+  }
+
+  /**
+   * Efter en avkortad hämtning kan en förbyggd nod ha fått bara en del av sina barn. Riktiga noder
+   * med barn återställs därför, så att de laddar alla sina barn när de fälls ut. Ghost-noder kan inte
+   * laddas om och behåller de hämtade barnen.
+   */
+  public static void collapseIncompleteBranches(Collection<CatalogTreeNode> nodes) {
+    for (CatalogTreeNode node : nodes) {
+      if (!node.isGhostNode() && !node.getChildNodes().isEmpty()) {
+        node.invalidateChildren();
+      }
     }
   }
 

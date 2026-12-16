@@ -241,7 +241,9 @@ public class CatalogTreePanel extends Composite {
    * AIP:erna hämtas sidvis (se {@link PagedAipFinder}); förfäderna slås upp i batchar.
    */
   private void loadSupplementaryGhostRoots(Set<String> accessibleRootIds, int myGeneration) {
-    final Filter treeFilter = TreeLevelFilter.apply(new Filter());
+    Filter filter = new Filter();
+    PagedAipFinder.excludeDescendantsOf(filter, accessibleRootIds);
+    final Filter treeFilter = TreeLevelFilter.apply(filter);
     final Services service = new Services(messages.catalogTreeReasonListRoots(), "get");
     // Sidindela så att AIP:er under tillgängliga toppnoder, som kastas, inte kan fylla svaret
     // innan AIP:er under otillgängliga toppnoder har hämtats.
@@ -265,6 +267,7 @@ public class CatalogTreePanel extends Composite {
         if (found.isTruncated()) {
           LOGGER.warn("Supplementary ghost-root lookup capped; some accessible objects may not be shown");
         }
+        final boolean truncated = found.isTruncated();
         final List<IndexedAIP> needsGhostRoot = new ArrayList<>(found.getAips());
 
         if (needsGhostRoot.isEmpty()) {
@@ -292,7 +295,7 @@ public class CatalogTreePanel extends Composite {
         }
 
         if (ancestorIdsToResolve.isEmpty()) {
-          buildAndMergeGhostRoots(needsGhostRoot, resolvedAncestors, myGeneration);
+          buildAndMergeGhostRoots(needsGhostRoot, resolvedAncestors, truncated, myGeneration);
           return;
         }
 
@@ -314,7 +317,7 @@ public class CatalogTreePanel extends Composite {
             return;
           }
           resolvedAncestors.putAll(resolvedBatch);
-          buildAndMergeGhostRoots(needsGhostRoot, resolvedAncestors, myGeneration);
+          buildAndMergeGhostRoots(needsGhostRoot, resolvedAncestors, truncated, myGeneration);
         });
       });
   }
@@ -364,7 +367,7 @@ public class CatalogTreePanel extends Composite {
   }
 
   private void buildAndMergeGhostRoots(List<IndexedAIP> aips,
-      Map<String, IndexedAIP> resolvedAncestors, int expectedGeneration) {
+      Map<String, IndexedAIP> resolvedAncestors, boolean truncated, int expectedGeneration) {
     Map<String, CatalogTreeNode> nodeMap = new LinkedHashMap<>();
     List<CatalogTreeNode> newRoots = new ArrayList<>();
     for (IndexedAIP aip : aips) {
@@ -373,6 +376,9 @@ public class CatalogTreePanel extends Composite {
         : new ArrayList<>();
       Collections.reverse(ancestorIds);
       insertChain(ancestorIds, aip, resolvedAncestors, nodeMap, newRoots);
+    }
+    if (truncated) {
+      CatalogTreeNode.collapseIncompleteBranches(nodeMap.values());
     }
     finalizeFallbackTree(newRoots, expectedGeneration);
   }
@@ -406,7 +412,8 @@ public class CatalogTreePanel extends Composite {
           rootsLoaded = true;
           return;
         }
-        if (aips.size() == TREE_MAX_CHILDREN) {
+        final boolean truncated = aips.size() == TREE_MAX_CHILDREN;
+        if (truncated) {
           LOGGER.warn("Fallback ghost tree capped at " + TREE_MAX_CHILDREN + " AIPs; some accessible objects may not be shown");
         }
 
@@ -429,7 +436,7 @@ public class CatalogTreePanel extends Composite {
         }
 
         if (ancestorIdsToResolve.isEmpty()) {
-          buildAndFinalizeFallbackTree(aips, resolvedAncestors, myGeneration);
+          buildAndFinalizeFallbackTree(aips, resolvedAncestors, truncated, myGeneration);
           return;
         }
 
@@ -445,13 +452,13 @@ public class CatalogTreePanel extends Composite {
             return;
           }
           resolvedAncestors.putAll(resolvedBatch);
-          buildAndFinalizeFallbackTree(aips, resolvedAncestors, myGeneration);
+          buildAndFinalizeFallbackTree(aips, resolvedAncestors, truncated, myGeneration);
         });
       });
   }
 
   private void buildAndFinalizeFallbackTree(List<IndexedAIP> aips,
-      Map<String, IndexedAIP> resolvedAncestors, int expectedGeneration) {
+      Map<String, IndexedAIP> resolvedAncestors, boolean truncated, int expectedGeneration) {
     Map<String, CatalogTreeNode> nodeMap = new LinkedHashMap<>();
     List<CatalogTreeNode> roots = new ArrayList<>();
     for (IndexedAIP aip : aips) {
@@ -460,6 +467,9 @@ public class CatalogTreePanel extends Composite {
         : new ArrayList<>();
       Collections.reverse(ancestorIds);
       insertChain(ancestorIds, aip, resolvedAncestors, nodeMap, roots);
+    }
+    if (truncated) {
+      CatalogTreeNode.collapseIncompleteBranches(nodeMap.values());
     }
     finalizeFallbackTree(roots, expectedGeneration);
   }
