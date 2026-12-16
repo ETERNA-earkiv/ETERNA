@@ -45,6 +45,7 @@ import org.roda.core.data.v2.index.filter.EmptyKeyFilterParameter;
 import org.roda.core.data.v2.index.filter.Filter;
 import org.roda.core.data.v2.index.filter.LikeFilterParameter;
 import org.roda.core.data.v2.index.filter.LongRangeFilterParameter;
+import org.roda.core.data.v2.index.filter.NotOneOfManyFilterParameter;
 import org.roda.core.data.v2.index.filter.OneOfManyFilterParameter;
 import org.roda.core.data.v2.index.filter.SimpleFilterParameter;
 import org.roda.core.data.v2.index.sort.SortParameter;
@@ -169,6 +170,53 @@ public class SolrUtilsTest {
         RodaConstants.INDEX_SEARCH, SERIES), stringFilter);
     } catch (RODAException e) {
       Assert.fail("An exception was not expected!");
+    }
+  }
+
+  @Test
+  public void testParserWithNotOneOfManyFilterParameterUsesTermsQuery() throws RODAException {
+    Filter filter = new Filter();
+    filter.add(new SimpleFilterParameter(RodaConstants.INDEX_SEARCH, FONDS));
+    filter.add(new NotOneOfManyFilterParameter(RodaConstants.AIP_ANCESTORS,
+      Arrays.asList("0f7a2c1e-1b2c-4d5e-8f90-a1b2c3d4e5f6", "id_2.b-c")));
+
+    String stringFilter = SolrUtils.parseFilter(filter);
+
+    assertEquals(String.format("(%s:\"%s\") AND (*:* -_query_:\"{!terms f=%s}%s,%s\")", RodaConstants.INDEX_SEARCH,
+      FONDS, RodaConstants.AIP_ANCESTORS, "0f7a2c1e-1b2c-4d5e-8f90-a1b2c3d4e5f6", "id_2.b-c"), stringFilter);
+  }
+
+  @Test
+  public void testParserWithEmptyNotOneOfManyFilterParameterAddsNothing() throws RODAException {
+    Filter filter = new Filter();
+    filter.add(new NotOneOfManyFilterParameter(RodaConstants.AIP_ANCESTORS, List.of()));
+
+    assertTrue(SolrUtils.parseFilter(filter).isEmpty());
+  }
+
+  @Test
+  public void testParserRejectsNotOneOfManyValueThatCouldBreakOutOfTheTermsQuery() {
+    for (String value : Arrays.asList("a\" OR *:*", "a,b", "a}b", "a\\b", "a b")) {
+      Filter filter = new Filter();
+      filter.add(new NotOneOfManyFilterParameter(RodaConstants.AIP_ANCESTORS, List.of(value)));
+      try {
+        SolrUtils.parseFilter(filter);
+        Assert.fail("An exception was expected for value " + value);
+      } catch (RequestNotValidException e) {
+        // expected
+      }
+    }
+  }
+
+  @Test
+  public void testParserRejectsNotOneOfManyFieldNameWithLocalParams() {
+    Filter filter = new Filter();
+    filter.add(new NotOneOfManyFilterParameter("ancestors v=x", List.of("a")));
+    try {
+      SolrUtils.parseFilter(filter);
+      Assert.fail("An exception was expected");
+    } catch (RequestNotValidException e) {
+      // expected
     }
   }
 

@@ -30,6 +30,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
   @JsonSubTypes.Type(value = LikeFilterParameter.class, name = "LikeFilterParameter"),
   @JsonSubTypes.Type(value = NotSimpleFilterParameter.class, name = "NotSimpleFilterParameter"),
   @JsonSubTypes.Type(value = OneOfManyFilterParameter.class, name = "OneOfManyFilterParameter"),
+  @JsonSubTypes.Type(value = NotOneOfManyFilterParameter.class, name = "NotOneOfManyFilterParameter"),
   @JsonSubTypes.Type(value = DateIntervalFilterParameter.class, name = "DateIntervalFilterParameter"),
   @JsonSubTypes.Type(value = DateRangeFilterParameter.class, name = "DateRangeFilterParameter"),
   @JsonSubTypes.Type(value = LongRangeFilterParameter.class, name = "LongRangeFilterParameter"),
@@ -42,13 +43,14 @@ import io.swagger.v3.oas.annotations.media.Schema;
   @JsonSubTypes.Type(value = ChildOfFilterParameter.class, name = "ChildOfFilterParameter"),})
 @Schema(type = "object", subTypes = {BasicSearchFilterParameter.class, EmptyKeyFilterParameter.class,
   LikeFilterParameter.class, NotSimpleFilterParameter.class, OneOfManyFilterParameter.class,
-  DateIntervalFilterParameter.class, DateRangeFilterParameter.class, LongRangeFilterParameter.class,
+  NotOneOfManyFilterParameter.class, DateIntervalFilterParameter.class, DateRangeFilterParameter.class, LongRangeFilterParameter.class,
   StringRangeFilterParameter.class, SimpleFilterParameter.class, OrFiltersParameters.class, AndFiltersParameters.class,
   AllFilterParameter.class, ParentWhichFilterParameter.class, ChildOfFilterParameter.class}, discriminatorMapping = {
     @DiscriminatorMapping(value = "BasicSearchFilterParameter", schema = BasicSearchFilterParameter.class),
     @DiscriminatorMapping(value = "LikeFilterParameter", schema = LikeFilterParameter.class),
     @DiscriminatorMapping(value = "NotSimpleFilterParameter", schema = NotSimpleFilterParameter.class),
     @DiscriminatorMapping(value = "OneOfManyFilterParameter", schema = OneOfManyFilterParameter.class),
+    @DiscriminatorMapping(value = "NotOneOfManyFilterParameter", schema = NotOneOfManyFilterParameter.class),
     @DiscriminatorMapping(value = "DateIntervalFilterParameter", schema = DateIntervalFilterParameter.class),
     @DiscriminatorMapping(value = "DateRangeFilterParameter", schema = DateRangeFilterParameter.class),
     @DiscriminatorMapping(value = "LongRangeFilterParameter", schema = LongRangeFilterParameter.class),
