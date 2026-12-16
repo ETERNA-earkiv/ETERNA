@@ -29,7 +29,7 @@ jobs:
       # files to the new tag. The guard step below refuses to overwrite an
       # existing tag, so a forgotten bump fails the build instead of silently
       # remapping the tag to a different image.
-      VERSION_TAG: v3.7.0
+      VERSION_TAG: v3.7.0-1
 
     steps:
       - uses: actions/checkout@v5
