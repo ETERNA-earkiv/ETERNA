@@ -31,6 +31,7 @@ import org.roda.core.data.v2.index.sort.SortParameter;
 import org.roda.core.data.v2.index.sort.Sorter;
 import org.roda.core.data.v2.index.sublist.Sublist;
 import org.roda.core.data.v2.ip.IndexedAIP;
+import org.roda.wui.client.common.utils.PagedAipFinder;
 import org.roda.wui.client.common.utils.TreeLevelFilter;
 import org.roda.wui.client.services.Services;
 import org.roda.wui.common.client.ClientLogger;
@@ -93,6 +94,8 @@ public class SelectAipTreeDialog extends DialogBox
   private static final ClientMessages messages = GWT.create(ClientMessages.class);
   /** Maximum number of root nodes to load. */
   private static final int TREE_MAX_CHILDREN = 10_000;
+  /** Maximum number of AIPs scanned when looking for AIPs behind hidden levels. */
+  private static final int TREE_MAX_DESCENDANT_SCAN = 100_000;
   /** Maximum number of matches shown in search mode. */
   private static final int MAX_SEARCH_RESULTS = 200;
   /** Minimum query length before a search fires. */
@@ -278,29 +281,37 @@ public class SelectAipTreeDialog extends DialogBox
    * annan tillåten nod, eftersom alla förfäder däremellan har en nivå som döljs av {@code ui.tree.levels}
    * (eller inte är tillgängliga). De ska visas direkt under närmaste synliga förfader. {@code shownIds} är de
    * noder som redan visas på den nivån. Anropar alltid {@code onResult}; vid fel med en tom lista.
+   * <p>
+   * Om en nod går att nå beror på alla kandidater, så de hämtas sidvis i sin helhet innan något
+   * beräknas; en gräns på frågan kunde annars tränga ut tillåtna noder under dolda nivåer. Beräkningen
+   * görs medvetet här i presentationslagret: den följer bara av {@code ui.tree.levels}, en
+   * gränssnittsinställning, och påverkar inte vilka poster användaren får läsa (det styrs av READ i
+   * API-lagret).
    */
   static void findOrphanedDescendants(Filter baseFilter, boolean justActive, String ancestorId,
     Set<String> shownIds, Consumer<List<IndexedAIP>> onResult) {
     Filter filter = ancestorId == null ? buildTreeFilter(baseFilter)
       : buildTreeFilter(baseFilter, new SimpleFilterParameter(RodaConstants.AIP_ANCESTORS, ancestorId),
         new NotSimpleFilterParameter(RodaConstants.AIP_PARENT_ID, ancestorId));
-    FindRequest findRequest = new FindRequest.FindRequestBuilder(filter, justActive)
-      .withSorter(new Sorter(new SortParameter(RodaConstants.AIP_TITLE_SORT, false)))
-      .withSublist(new Sublist(0, TREE_MAX_CHILDREN))
-      .build();
-
     Services service = new Services(messages.catalogTreeReasonListChildren(), "get");
-    service.rodaEntityRestService(s -> s.find(findRequest, LocaleInfo.getCurrentLocale().getLocaleName()),
-      IndexedAIP.class).whenComplete((result, error) -> {
+    PagedAipFinder.collect(sublist -> {
+      FindRequest findRequest = new FindRequest.FindRequestBuilder(filter, justActive)
+        .withSorter(new Sorter(new SortParameter(RodaConstants.AIP_TITLE_SORT, false)))
+        .withSublist(sublist)
+        .build();
+      return service.rodaEntityRestService(s -> s.find(findRequest, LocaleInfo.getCurrentLocale().getLocaleName()),
+        IndexedAIP.class);
+    }, TREE_MAX_CHILDREN, aip -> true, TREE_MAX_DESCENDANT_SCAN, TREE_MAX_DESCENDANT_SCAN)
+      .whenComplete((found, error) -> {
         if (error != null) {
           LOGGER.warn("Could not look up descendants under hidden levels; tree may be incomplete: "
             + error.getMessage());
           onResult.accept(new ArrayList<>());
           return;
         }
-        List<IndexedAIP> candidates = result.getResults();
-        if (candidates.size() == TREE_MAX_CHILDREN) {
-          LOGGER.warn("Descendant lookup capped at " + TREE_MAX_CHILDREN + " AIPs; tree may be incomplete");
+        List<IndexedAIP> candidates = found.getAips();
+        if (found.isTruncated()) {
+          LOGGER.warn("Descendant lookup capped at " + TREE_MAX_DESCENDANT_SCAN + " AIPs; tree may be incomplete");
         }
         Set<String> reachable = new HashSet<>(shownIds);
         for (IndexedAIP candidate : candidates) {

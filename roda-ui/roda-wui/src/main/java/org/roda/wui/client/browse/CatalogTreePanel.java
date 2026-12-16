@@ -27,6 +27,7 @@ import org.roda.core.data.v2.index.sort.SortParameter;
 import org.roda.core.data.v2.index.sort.Sorter;
 import org.roda.core.data.v2.index.sublist.Sublist;
 import org.roda.core.data.v2.ip.IndexedAIP;
+import org.roda.wui.client.common.utils.PagedAipFinder;
 import org.roda.wui.client.common.utils.TreeLevelFilter;
 import org.roda.wui.client.services.Services;
 
@@ -58,6 +59,8 @@ public class CatalogTreePanel extends Composite {
   private static final MyUiBinder uiBinder = GWT.create(MyUiBinder.class);
   /** Maximum number of root nodes to load in the catalog tree. */
   private static final int TREE_MAX_CHILDREN = 10_000;
+  /** Maximum number of AIPs scanned when looking for AIPs under inaccessible top nodes. */
+  private static final int TREE_MAX_DESCENDANT_SCAN = 100_000;
 
   private static final String ICON_COLLAPSE = "<i class='fas fa-angle-double-left'></i>";
   private static final String ICON_EXPAND = "<i class='fas fa-angle-double-right'></i>";
@@ -235,52 +238,44 @@ public class CatalogTreePanel extends Composite {
    * Körs efter att loadRootNodes() hittat tillgängliga toppnoder.
    * Söker tillgängliga AIP:er vars rot-förfader INTE finns bland de tillgängliga toppnoderna
    * och bygger ghost-kedjor för dessa så att de syns i trädet.
-   * Använder max 2 nätverksanrop oavsett antalet AIP:er.
+   * AIP:erna hämtas sidvis (se {@link PagedAipFinder}); förfäderna slås upp i batchar.
    */
   private void loadSupplementaryGhostRoots(Set<String> accessibleRootIds, int myGeneration) {
-    FindRequest findRequest = new FindRequest.FindRequestBuilder(
-      TreeLevelFilter.apply(new Filter()),
-      true)
-      .withSorter(new Sorter(new SortParameter(RodaConstants.AIP_TITLE_SORT, false)))
-      .withSublist(new Sublist(0, TREE_MAX_CHILDREN))
-      .build();
-
-    Services service = new Services(messages.catalogTreeReasonListRoots(), "get");
-    service.rodaEntityRestService(
-      s -> s.find(findRequest, LocaleInfo.getCurrentLocale().getLocaleName()),
-      IndexedAIP.class)
-      .whenComplete((result, error) -> {
+    final Filter treeFilter = TreeLevelFilter.apply(new Filter());
+    final Services service = new Services(messages.catalogTreeReasonListRoots(), "get");
+    // Sidindela så att AIP:er under tillgängliga toppnoder, som kastas, inte kan fylla svaret
+    // innan AIP:er under otillgängliga toppnoder har hämtats.
+    PagedAipFinder.collect(sublist -> {
+      FindRequest findRequest = new FindRequest.FindRequestBuilder(treeFilter, true)
+        .withSorter(new Sorter(new SortParameter(RodaConstants.AIP_TITLE_SORT, false)))
+        .withSublist(sublist)
+        .build();
+      return service.rodaEntityRestService(
+        s -> s.find(findRequest, LocaleInfo.getCurrentLocale().getLocaleName()),
+        IndexedAIP.class);
+    }, TREE_MAX_CHILDREN, aip -> needsGhostRoot(aip, accessibleRootIds), TREE_MAX_CHILDREN,
+      TREE_MAX_DESCENDANT_SCAN)
+      .whenComplete((found, error) -> {
         if (myGeneration != loadGeneration) return;
         if (error != null) {
           LOGGER.warn("Supplementary ghost-root query failed; tree may be incomplete: " + error.getMessage());
           finalizeFallbackTree(new ArrayList<>(), myGeneration);
           return;
         }
-        List<IndexedAIP> allAccessible = result.getResults();
-
-        // Hitta AIP:er vars yttersta förfader INTE finns bland tillgängliga toppnoder
-        List<IndexedAIP> needsGhostRoot = new ArrayList<>();
-        for (IndexedAIP aip : allAccessible) {
-          List<String> ancestors = aip.getAncestors();
-          if (ancestors == null || ancestors.isEmpty()) {
-            // AIP:et är självt en toppnod — redan hanterat av loadRootNodes()
-            continue;
-          }
-          // ancestors är bottom-to-top: sista elementet är yttersta förfadern (roten)
-          String rootAncestorId = ancestors.get(ancestors.size() - 1);
-          if (!accessibleRootIds.contains(rootAncestorId)) {
-            needsGhostRoot.add(aip);
-          }
+        if (found.isTruncated()) {
+          LOGGER.warn("Supplementary ghost-root lookup capped; some accessible objects may not be shown");
         }
+        final List<IndexedAIP> needsGhostRoot = new ArrayList<>(found.getAips());
 
         if (needsGhostRoot.isEmpty()) {
           finalizeFallbackTree(new ArrayList<>(), myGeneration);
           return;
         }
 
-        // Bygg resolvedAncestors: börja med alla tillgängliga AIP:er
+        // Bygg resolvedAncestors: börja med de hämtade AIP:erna; tillgängliga mellannivåer
+        // under en otillgänglig toppnod finns bland dem
         final Map<String, IndexedAIP> resolvedAncestors = new HashMap<>();
-        for (IndexedAIP aip : allAccessible) {
+        for (IndexedAIP aip : needsGhostRoot) {
           resolvedAncestors.put(aip.getId(), aip);
         }
 
@@ -325,6 +320,19 @@ public class CatalogTreePanel extends Composite {
   }
 
   /** Visar felmeddelande med "försök igen" i stället för trädet. */
+  /**
+   * Om {@code aip} ligger under en toppnod som inte är tillgänglig. Toppnoder själva och AIP:er
+   * under tillgängliga toppnoder hanteras redan av loadRootNodes().
+   */
+  private static boolean needsGhostRoot(IndexedAIP aip, Set<String> accessibleRootIds) {
+    List<String> ancestors = aip.getAncestors();
+    if (ancestors == null || ancestors.isEmpty()) {
+      return false;
+    }
+    // ancestors är bottom-to-top: sista elementet är yttersta förfadern (roten)
+    return !accessibleRootIds.contains(ancestors.get(ancestors.size() - 1));
+  }
+
   private void showRootLoadError() {
     treeBody.clear();
     FlowPanel errorPanel = new FlowPanel();
@@ -691,7 +699,40 @@ public class CatalogTreePanel extends Composite {
       CatalogTreeNode parent = findNode(parentAipId, rootNodes);
       if (parent != null) {
         parent.invalidateChildren();
+      } else {
+        invalidateNearestShownAncestor(parentAipId);
       }
     }
+  }
+
+  /**
+   * Föräldern saknar nod i trädet, t.ex. för att dess nivå döljs av ui.tree.levels. Dess barn
+   * hänger då under närmaste synliga förfader, som därför måste laddas om. Finns ingen sådan nod
+   * markeras trädet som inaktuellt och laddas om vid nästa revealAip().
+   */
+  private void invalidateNearestShownAncestor(String aipId) {
+    Services service = new Services(messages.catalogTreeReasonGetAncestors(), "get");
+    service.rodaEntityRestService(
+      s -> s.findByUuid(aipId, LocaleInfo.getCurrentLocale().getLocaleName()),
+      IndexedAIP.class)
+      .whenComplete((aip, error) -> {
+        if (error != null) {
+          LOGGER.warn("Could not fetch AIP " + aipId + " to refresh the catalog tree; marking it stale: "
+            + error.getMessage());
+          rootsLoaded = false;
+          return;
+        }
+        List<String> ancestorIds = aip.getAncestors(); // bottom-to-top från Solr
+        if (ancestorIds != null) {
+          for (String ancestorId : ancestorIds) {
+            CatalogTreeNode ancestor = findNode(ancestorId, rootNodes);
+            if (ancestor != null && !ancestor.isGhostNode()) {
+              ancestor.invalidateChildren();
+              return;
+            }
+          }
+        }
+        rootsLoaded = false;
+      });
   }
 }
